@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_SOURCE_H
-#define THEME_SELECTOR_SOURCE_H
+#ifndef LOOM_SOURCE_H
+#define LOOM_SOURCE_H
 
 #include "kv.h"
 
@@ -17,4 +17,4 @@
  */
 KV *load_kv_source(const char *path);
 
-#endif /* THEME_SELECTOR_SOURCE_H */
+#endif /* LOOM_SOURCE_H */

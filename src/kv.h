@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_KV_H
-#define THEME_SELECTOR_KV_H
+#ifndef LOOM_KV_H
+#define LOOM_KV_H
 
 #include <stddef.h>
 
@@ -28,4 +28,4 @@ const char *kv_get(const KV *kv, const char *key);
 /* Copies every entry of src into dst, overwriting on collision. */
 void        kv_merge(KV *dst, const KV *src);
 
-#endif /* THEME_SELECTOR_KV_H */
+#endif /* LOOM_KV_H */

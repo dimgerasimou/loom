@@ -1,7 +1,7 @@
-# theme-selector
+# loom
 # See LICENSE file for copyright and license details.
 
-VERSION ?= 2.0.0
+VERSION ?= 0.1.0
 CC      ?= cc
 
 CFLAGS ?= -Os
@@ -28,7 +28,7 @@ BINDIR   := $(BUILDDIR)/bin
 OBJDIR   := $(BUILDDIR)/obj
 DOCDIR   := docs
 
-BIN    := theme-selector
+BIN    := loom
 SRCS   := main.c theme.c app.c source.c template.c kv.c buf.c utils.c
 OBJS   := $(SRCS:%.c=$(OBJDIR)/%.o)
 DEPS   := $(OBJS:.o=.d)

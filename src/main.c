@@ -44,9 +44,9 @@ config_root_path(char *buf, size_t bufsz)
 	const char *home = getenv("HOME");
 
 	if (xdg && *xdg)
-		pathf(buf, bufsz, "%s/theme-selector", xdg);
+		pathf(buf, bufsz, "%s/loom", xdg);
 	else if (home && *home)
-		pathf(buf, bufsz, "%s/.config/theme-selector", home);
+		pathf(buf, bufsz, "%s/.config/loom", home);
 	else
 		die("\"HOME\" is not set");
 }
@@ -58,9 +58,9 @@ state_file_path(char *buf, size_t bufsz)
 	const char *home = getenv("HOME");
 
 	if (xdg && *xdg)
-		pathf(buf, bufsz, "%s/theme-selector/current", xdg);
+		pathf(buf, bufsz, "%s/loom/current", xdg);
 	else if (home && *home)
-		pathf(buf, bufsz, "%s/.local/state/theme-selector/current", home);
+		pathf(buf, bufsz, "%s/.local/state/loom/current", home);
 	else
 		die("\"HOME\" is not set");
 }

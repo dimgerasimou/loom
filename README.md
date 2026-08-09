@@ -1,4 +1,4 @@
-# theme-selector
+# Loom
 
 A generic, config-driven theme-switching engine with no built-in knowledge
 of any specific application. Everything - which apps get themed, what
@@ -17,7 +17,7 @@ writing your own.
 ## How it fits together
 
 ```
-~/.config/theme-selector/       the engine's own config
+~/.config/loom/       the engine's own config
 ├── palettes/<name>/            one variable-set source per app, plus an optional shared one
 │   ├── common                  KEY = value lines, or an executable that prints them - seen by every app
 │   └── <app>                   same mechanism, only merged in when rendering that one app
@@ -33,7 +33,7 @@ writing your own.
 └── dunstrc.template              <- you edit this one; @NAME@ macros
 ```
 
-**Templates are not kept under `~/.config/theme-selector`.** They live
+**Templates are not kept under `~/.config/loom`.** They live
 right next to the real file they become, e.g. `~/.config/dunst/
 dunstrc.template` beside `~/.config/dunst/dunstrc` - see **The
 co-location convention** below. This is the part that matters for
@@ -63,7 +63,7 @@ merging, in order (later wins on collision):
 All four files are optional - an app with nothing app-specific to say just
 has no file for it, and inherits whatever `common` provides.
 
-A hand-written palette, `~/.config/theme-selector/palettes/nord/common`:
+A hand-written palette, `~/.config/loom/palettes/nord/common`:
 
 ```
 BACKGROUND = #2e3440
@@ -71,13 +71,13 @@ FOREGROUND = #d8dee9
 ```
 
 with an accent color only `dunst` cares about in
-`~/.config/theme-selector/palettes/nord/dunst`:
+`~/.config/loom/palettes/nord/dunst`:
 
 ```
 ACCENT = #88c0d0
 ```
 
-A generated one, `~/.config/theme-selector/palettes/pywal/common` (executable):
+A generated one, `~/.config/loom/palettes/pywal/common` (executable):
 
 ```sh
 #!/bin/sh
@@ -89,7 +89,7 @@ printf 'ACCENT     = %s\n' "$color4"
 ```
 
 A style is the same mechanism, used for the other axis (layout, not
-color) - `~/.config/theme-selector/styles/rounded/common`:
+color) - `~/.config/loom/styles/rounded/common`:
 
 ```
 CORNER_RADIUS = 12
@@ -99,7 +99,7 @@ STYLE         = rounded
 ```
 
 with dunst wanting a smaller radius than everything else, in
-`~/.config/theme-selector/styles/rounded/dunst`:
+`~/.config/loom/styles/rounded/dunst`:
 
 ```
 CORNER_RADIUS = 8
@@ -107,7 +107,7 @@ CORNER_RADIUS = 8
 
 **A theme** picks one palette and one style, then applies its own
 overrides on top - always the last, highest-priority layer,
-`~/.config/theme-selector/themes/nord-rounded.conf`:
+`~/.config/loom/themes/nord-rounded.conf`:
 
 ```
 palette = nord
@@ -116,7 +116,7 @@ GAPPX   = 0        # optional: wins over both palette and style
 ```
 
 **An app** declares what to render and how to reload it,
-`~/.config/theme-selector/apps/dunst.conf`:
+`~/.config/loom/apps/dunst.conf`:
 
 ```
 enabled = yes
@@ -134,7 +134,7 @@ anything more involved than a one-liner (e.g. "only restart if running,
 wait for the old process to actually die") is just a plain script
 referenced from there - never logic in the binary.
 
-Full file-format reference: `man theme-selector` (or `docs/theme-selector.1`).
+Full file-format reference: `man loom` (or `docs/loom.1`).
 
 ## The co-location convention
 
@@ -152,7 +152,7 @@ font        = "monospace @ACCENT@"
 ```
 
 Open `~/.config/dunst/`, see both files sitting right there, edit the
-template. Nothing under `~/.config/theme-selector/` needs to change, and
+template. Nothing under `~/.config/loom/` needs to change, and
 this repo isn't involved at all past building the binary.
 
 When one target needs a different template per style or palette (e.g. a
@@ -173,21 +173,21 @@ work - see the `rounded` example above).
 ## Usage
 
 ```
-theme-selector                    # dmenu-pick a theme and apply it
-theme-selector <name>             # apply a theme directly, no prompt
-theme-selector --list             # list configured theme names
-theme-selector --current          # print the currently active theme
-theme-selector --config <dir>     # use a different config directory
-theme-selector wallpaper [args]   # pick a wallpaper, then re-apply the
+loom                    # dmenu-pick a theme and apply it
+loom <name>             # apply a theme directly, no prompt
+loom --list             # list configured theme names
+loom --current          # print the currently active theme
+loom --config <dir>     # use a different config directory
+loom wallpaper [args]   # pick a wallpaper, then re-apply the
                                    # current theme (regenerates a
                                    # wallpaper-derived palette; a no-op
                                    # for a static one)
 ```
 
 Set `MENUCMD` to use a menu other than dmenu, matching `wallpaper-select`'s
-convention (e.g. `MENUCMD="rofi -dmenu" theme-selector`).
+convention (e.g. `MENUCMD="rofi -dmenu" loom`).
 
-`theme-selector wallpaper` is a thin wrapper around `wallpaper-select` (from
+`loom wallpaper` is a thin wrapper around `wallpaper-select` (from
 the `binaries` repo) - it doesn't duplicate wallpaper picking/conversion,
 it just re-applies the current theme afterwards.
 
@@ -195,7 +195,7 @@ it just re-applies the current theme afterwards.
 
 Nothing ships pre-configured, so a first setup looks like:
 
-1. Create the config directory: `mkdir -p ~/.config/theme-selector/{palettes/<name>,styles/<name>,themes,apps}`.
+1. Create the config directory: `mkdir -p ~/.config/loom/{palettes/<name>,styles/<name>,themes,apps}`.
 2. Add a `common` file under each (`palettes/<name>/common`,
    `styles/<name>/common`) - see the `nord` and `rounded` examples above.
 3. Add a theme that combines them (`themes/<name>.conf`).
@@ -205,14 +205,14 @@ Nothing ships pre-configured, so a first setup looks like:
    and `target =` at the two files, plus a `reload =` command. If that app
    needs colors or layout values no other app should see, add
    `palettes/<name>/<app>` and/or `styles/<name>/<app>` - both optional.
-5. Run `theme-selector <name>` to render every configured app's
+5. Run `loom <name>` to render every configured app's
    template(s) and reload it.
 
 Because palettes and styles are independent, most later additions are
 either a new palette (new colors, same layout) or a new style (new
 layout, same colors) - not a whole new theme. And because each app only
 sees `common` plus its own file, adding an app-specific override never
-risks leaking into another app's variable set. See `man theme-selector`
+risks leaking into another app's variable set. See `man loom`
 for the full key reference.
 
 ## Dependencies
@@ -230,12 +230,12 @@ for the full key reference.
 make install
 ```
 
-Installs the `theme-selector` binary and man page to `$PREFIX` (default
+Installs the `loom` binary and man page to `$PREFIX` (default
 `$HOME/.local`; override `PREFIX`/`DESTDIR` as usual). It does not create
 or seed any config - see **Setting up a theme from scratch** above.
 
 `make uninstall` removes the binary and man page; your config under
-`~/.config/theme-selector` (and any app templates) is untouched.
+`~/.config/loom` (and any app templates) is untouched.
 
 ```sh
 make debug   # AddressSanitizer/UBSan build, for development
@@ -244,8 +244,8 @@ make debug   # AddressSanitizer/UBSan build, for development
 ## Keybinding Example (dwm)
 
 ```c
-static const char *themeselect[]     = { "theme-selector", NULL };
-static const char *themewallpaper[]  = { "theme-selector", "wallpaper", "-c", "-l", "10", NULL };
+static const char *themeselect[]     = { "loom", NULL };
+static const char *themewallpaper[]  = { "loom", "wallpaper", "-c", "-l", "10", NULL };
 
 static Key keys[] = {
     /* ... */

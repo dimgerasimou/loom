@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_THEME_H
-#define THEME_SELECTOR_THEME_H
+#ifndef LOOM_THEME_H
+#define LOOM_THEME_H
 
 #include <stddef.h>
 
@@ -40,4 +40,4 @@ int    theme_allows_app(const Theme *t, const char *app_name);
  */
 KV *theme_vars_for_app(const Theme *t, const char *app_name);
 
-#endif /* THEME_SELECTOR_THEME_H */
+#endif /* LOOM_THEME_H */

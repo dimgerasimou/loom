@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_APP_H
-#define THEME_SELECTOR_APP_H
+#ifndef LOOM_APP_H
+#define LOOM_APP_H
 
 #include <stddef.h>
 
@@ -34,4 +34,4 @@ void app_free(App *a);
  */
 void app_apply(const App *a, const KV *vars, const char *config_root);
 
-#endif /* THEME_SELECTOR_APP_H */
+#endif /* LOOM_APP_H */

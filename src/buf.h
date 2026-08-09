@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_BUF_H
-#define THEME_SELECTOR_BUF_H
+#ifndef LOOM_BUF_H
+#define LOOM_BUF_H
 
 #include <stddef.h>
 
@@ -21,4 +21,4 @@ char *slurp_fd(int fd);
  * string. Returns NULL (after warning) if path can't be opened. */
 char *read_file(const char *path);
 
-#endif /* THEME_SELECTOR_BUF_H */
+#endif /* LOOM_BUF_H */

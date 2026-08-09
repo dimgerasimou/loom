@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_UTILS_H
-#define THEME_SELECTOR_UTILS_H
+#ifndef LOOM_UTILS_H
+#define LOOM_UTILS_H
 
 #include <linux/limits.h>
 #include <stddef.h>
@@ -65,4 +65,4 @@ int ensure_parent_dirs(const char *path);
  */
 void pathf(char *buf, size_t bufsz, const char *fmt, ...);
 
-#endif /* THEME_SELECTOR_UTILS_H */
+#endif /* LOOM_UTILS_H */

@@ -1,25 +1,25 @@
-.TH THEME-SELECTOR 1 "August 2026" "theme-selector VERSION" "General Commands Manual"
+.TH LOOM 1 "August 2026" "loom VERSION" "General Commands Manual"
 .SH NAME
-theme-selector \- portable, config-driven theme switcher
+loom \- portable, config-driven theme switcher
 .SH SYNOPSIS
-.B theme-selector
+.B loom
 .RI [ theme ]
 .br
-.B theme-selector
+.B loom
 .RB [ \-\-config
 .IR dir ]
 .RB { \-\-list | \-\-current }
 .br
-.B theme-selector
+.B loom
 .RB [ \-\-config
 .IR dir ]
 .B wallpaper
 .RI [ "menu options..." ]
 .br
-.B theme-selector \-\-help
+.B loom \-\-help
 
 .SH DESCRIPTION
-.B theme-selector
+.B loom
 is a generic engine for applying a named theme across any number of
 independently configured applications. It has no built-in knowledge of any
 specific application, color scheme, or reload mechanism \- everything is
@@ -228,7 +228,7 @@ themed file is entirely local to
 .IR ~/.config/dunst/ ,
 see both the template and the generated file sitting right next to each
 other, edit the former. Nothing under
-.I ~/.config/theme-selector/
+.I ~/.config/loom/
 needs to change, and nothing in this program's own repository is involved
 at all once the config directory and the app's template exist.
 
@@ -270,9 +270,9 @@ never crosses a newline.
 .SH FILES
 
 .TP
-.I $XDG_CONFIG_HOME/theme-selector/
+.I $XDG_CONFIG_HOME/loom/
 (or
-.IR $HOME/.config/theme-selector/ )
+.IR $HOME/.config/loom/ )
 Config directory: palettes, styles, themes, apps, and any helper scripts
 an app's
 .B reload
@@ -282,9 +282,9 @@ kept here \- see
 .BR "THE CO-LOCATION CONVENTION" .
 
 .TP
-.I $XDG_STATE_HOME/theme-selector/current
+.I $XDG_STATE_HOME/loom/current
 (or
-.IR $HOME/.local/state/theme-selector/current )
+.IR $HOME/.local/state/loom/current )
 Name of the last applied theme.
 
 .SH ENVIRONMENT
@@ -302,15 +302,15 @@ convention.
 
 .TP
 Apply a theme directly:
-.B theme-selector catppuccin
+.B loom catppuccin
 
 .TP
 Pick interactively via a vertical dmenu:
-.B theme-selector -l 10
+.B loom -l 10
 
 .TP
 Pick a new wallpaper and regenerate a pywal-based theme's colors:
-.B theme-selector wallpaper -c -l 10
+.B loom wallpaper -c -l 10
 
 .SH SEE ALSO
 .BR wallpaper-select (1),

@@ -1,7 +1,7 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef THEME_SELECTOR_TEMPLATE_H
-#define THEME_SELECTOR_TEMPLATE_H
+#ifndef LOOM_TEMPLATE_H
+#define LOOM_TEMPLATE_H
 
 #include "kv.h"
 
@@ -15,4 +15,4 @@
  */
 char *template_substitute(const char *text, const KV *vars);
 
-#endif /* THEME_SELECTOR_TEMPLATE_H */
+#endif /* LOOM_TEMPLATE_H */
