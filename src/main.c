@@ -1,0 +1,426 @@
+/* See LICENSE file for copyright and license details. */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include <dirent.h>
+#include <linux/limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "app.h"
+#include "buf.h"
+#include "kv.h"
+#include "theme.h"
+#include "utils.h"
+
+enum { RD = 0, WR = 1 };
+enum { TO_CHILD = 0, FROM_CHILD = 1 };
+
+static void
+usage(void)
+{
+	printf(
+	    "usage: %s [theme]\n"
+	    "       %s --list\n"
+	    "       %s --current\n"
+	    "       %s [--config dir] wallpaper [menu options...]\n"
+	    "\n"
+	    "With no arguments, prompts (via $MENUCMD, default dmenu) to pick one\n"
+	    "of the themes in <config>/themes and applies it. A known theme name\n"
+	    "applies it directly, with no prompt.\n"
+	    "\n"
+	    "'wallpaper' delegates to wallpaper-select, then re-applies the\n"
+	    "current theme so any wallpaper-derived palette regenerates.\n",
+	    get_name(), get_name(), get_name(), get_name());
+}
+
+static void
+config_root_path(char *buf, size_t bufsz)
+{
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+
+	if (xdg && *xdg)
+		pathf(buf, bufsz, "%s/theme-selector", xdg);
+	else if (home && *home)
+		pathf(buf, bufsz, "%s/.config/theme-selector", home);
+	else
+		die("\"HOME\" is not set");
+}
+
+static void
+state_file_path(char *buf, size_t bufsz)
+{
+	const char *xdg = getenv("XDG_STATE_HOME");
+	const char *home = getenv("HOME");
+
+	if (xdg && *xdg)
+		pathf(buf, bufsz, "%s/theme-selector/current", xdg);
+	else if (home && *home)
+		pathf(buf, bufsz, "%s/.local/state/theme-selector/current", home);
+	else
+		die("\"HOME\" is not set");
+}
+
+static int
+cmp_str(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* Lists the *.conf basenames (extension stripped) directly under dir,
+ * sorted. Used for both <config>/themes and <config>/apps. */
+static char **
+list_conf_basenames(const char *dir, size_t *out_n)
+{
+	DIR *d;
+	struct dirent *de;
+	char **names = NULL;
+	size_t n = 0, cap = 0;
+
+	d = opendir(dir);
+	if (!d) {
+		*out_n = 0;
+		return NULL;
+	}
+
+	while ((de = readdir(d))) {
+		size_t len = strlen(de->d_name);
+
+		if (len <= 5 || strcmp(de->d_name + len - 5, ".conf") != 0)
+			continue;
+
+		if (n == cap) {
+			cap = cap ? cap * 2 : 8;
+			names = erealloc(names, cap * sizeof(*names));
+		}
+		names[n] = emalloc(len - 5 + 1);
+		memcpy(names[n], de->d_name, len - 5);
+		names[n][len - 5] = '\0';
+		n++;
+	}
+	closedir(d);
+
+	qsort(names, n, sizeof(*names), cmp_str);
+	*out_n = n;
+	return names;
+}
+
+static void
+free_names(char **names, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		free(names[i]);
+	free(names);
+}
+
+static void
+write_state(const char *name)
+{
+	char path[TS_PATH_MAX];
+	FILE *fp;
+
+	state_file_path(path, sizeof(path));
+	if (ensure_parent_dirs(path) != 0)
+		return;
+
+	fp = fopen(path, "w");
+	if (!fp) {
+		warn("fopen(%s):", path);
+		return;
+	}
+	fprintf(fp, "%s\n", name);
+	fclose(fp);
+}
+
+static char *
+read_state(void)
+{
+	char path[TS_PATH_MAX];
+	FILE *fp;
+	char line[256];
+	size_t len;
+
+	state_file_path(path, sizeof(path));
+	fp = fopen(path, "r");
+	if (!fp)
+		return NULL;
+
+	if (!fgets(line, sizeof(line), fp)) {
+		fclose(fp);
+		return NULL;
+	}
+	fclose(fp);
+
+	len = strlen(line);
+	if (len && line[len - 1] == '\n')
+		line[--len] = '\0';
+
+	if (!len)
+		return NULL;
+
+	return estrdup(line);
+}
+
+static void
+apply_theme(const char *config_root, const char *name)
+{
+	Theme *t;
+	char appsdir[TS_PATH_MAX];
+	char **appnames;
+	size_t napps, i;
+
+	t = theme_resolve(config_root, name);
+	if (!t)
+		die("unknown theme '%s'", name);
+
+	pathf(appsdir, sizeof(appsdir), "%s/apps", config_root);
+	appnames = list_conf_basenames(appsdir, &napps);
+	if (!appnames)
+		warn("no apps configured under %s", appsdir);
+
+	for (i = 0; i < napps; i++) {
+		char apppath[TS_PATH_MAX];
+		App *a;
+		KV *vars;
+
+		if (!theme_allows_app(t, appnames[i]))
+			continue;
+
+		pathf(apppath, sizeof(apppath), "%s/%s.conf", appsdir, appnames[i]);
+		a = app_parse(apppath, appnames[i]);
+		if (!a) {
+			warn("could not parse app '%s'", appnames[i]);
+			continue;
+		}
+		vars = theme_vars_for_app(t, appnames[i]);
+		app_apply(a, vars, config_root);
+		kv_free(vars);
+		app_free(a);
+	}
+
+	free_names(appnames, napps);
+	theme_free(t);
+
+	write_state(name);
+	printf("applied theme '%s'\n", name);
+}
+
+/* Writes list to the menu command's stdin and returns its trimmed
+ * response, or NULL if empty/cancelled. Mirrors the pipe/fork/execvp
+ * pattern used by every other dmenu-driven tool in this ecosystem. */
+static char *
+run_menu(const char *list, const char *argv[])
+{
+	char buf[512];
+	int p[2][2];
+	pid_t pid;
+	ssize_t n;
+	int status;
+
+	if (pipe(p[TO_CHILD]) < 0 || pipe(p[FROM_CHILD]) < 0)
+		die("pipe:");
+
+	pid = fork();
+	if (pid < 0) {
+		close(p[TO_CHILD][RD]);
+		close(p[TO_CHILD][WR]);
+		close(p[FROM_CHILD][RD]);
+		close(p[FROM_CHILD][WR]);
+		die("fork:");
+	}
+
+	if (pid == 0) {
+		if (dup2(p[TO_CHILD][RD], STDIN_FILENO) < 0)
+			_exit(127);
+		if (dup2(p[FROM_CHILD][WR], STDOUT_FILENO) < 0)
+			_exit(127);
+
+		close(p[TO_CHILD][RD]);
+		close(p[TO_CHILD][WR]);
+		close(p[FROM_CHILD][RD]);
+		close(p[FROM_CHILD][WR]);
+
+		execvp(argv[0], (char **)argv);
+		_exit(127);
+	}
+
+	close(p[TO_CHILD][RD]);
+	close(p[FROM_CHILD][WR]);
+
+	(void)write(p[TO_CHILD][WR], list, strlen(list));
+	close(p[TO_CHILD][WR]);
+
+	n = read(p[FROM_CHILD][RD], buf, sizeof(buf) - 1);
+	close(p[FROM_CHILD][RD]);
+
+	waitpid(pid, &status, 0);
+
+	if (n <= 0)
+		return NULL;
+
+	buf[n] = '\0';
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
+		buf[--n] = '\0';
+
+	if (!buf[0])
+		return NULL;
+
+	return estrdup(buf);
+}
+
+static void
+pick_and_apply(const char *config_root, char **extra_args, int n_extra)
+{
+	char themesdir[TS_PATH_MAX];
+	char **names;
+	size_t n, i;
+	Buf list;
+	const char *menucmd_env;
+	char **menu_words;
+	size_t n_menu_words;
+	const char **argv;
+	int ai, j, argc_menu;
+	char *choice;
+
+	pathf(themesdir, sizeof(themesdir), "%s/themes", config_root);
+	names = list_conf_basenames(themesdir, &n);
+	if (!n)
+		die("no themes found under %s", themesdir);
+
+	buf_init(&list);
+	for (i = 0; i < n; i++) {
+		buf_append(&list, names[i], strlen(names[i]));
+		buf_append(&list, "\n", 1);
+	}
+	buf_append(&list, "\0", 1);
+
+	menucmd_env = getenv("MENUCMD");
+	menu_words = split_words(menucmd_env && *menucmd_env ? menucmd_env : "dmenu",
+	                          &n_menu_words);
+
+	argc_menu = (int)n_menu_words + 2 + n_extra;
+	argv = emalloc((size_t)(argc_menu + 1) * sizeof(*argv));
+	ai = 0;
+	for (j = 0; j < (int)n_menu_words; j++)
+		argv[ai++] = menu_words[j];
+	argv[ai++] = "-p";
+	argv[ai++] = "Select a theme:";
+	for (j = 0; j < n_extra; j++)
+		argv[ai++] = extra_args[j];
+	argv[ai] = NULL;
+
+	choice = run_menu(list.data, argv);
+
+	free(argv);
+	free_names(menu_words, n_menu_words);
+	free(list.data);
+	free_names(names, n);
+
+	if (!choice)
+		return;
+
+	apply_theme(config_root, choice);
+	free(choice);
+}
+
+static void
+cmd_wallpaper(const char *config_root, char **args, int nargs)
+{
+	pid_t pid;
+	int status;
+	char **argv;
+	int i;
+	char *current;
+
+	argv = emalloc((size_t)(nargs + 2) * sizeof(*argv));
+	argv[0] = (char *)"wallpaper-select";
+	for (i = 0; i < nargs; i++)
+		argv[i + 1] = args[i];
+	argv[nargs + 1] = NULL;
+
+	pid = fork();
+	if (pid < 0)
+		die("fork:");
+	if (pid == 0) {
+		execvp(argv[0], argv);
+		die("execvp(wallpaper-select):");
+	}
+	waitpid(pid, &status, 0);
+	free(argv);
+
+	current = read_state();
+	if (current) {
+		apply_theme(config_root, current);
+		free(current);
+	}
+}
+
+int
+main(int argc, char *argv[])
+{
+	char config_root[TS_PATH_MAX];
+	int ai = 1;
+
+	set_name(argv[0]);
+
+	if (argc > ai + 1 && strcmp(argv[ai], "--config") == 0) {
+		pathf(config_root, sizeof(config_root), "%s", argv[ai + 1]);
+		ai += 2;
+	} else {
+		config_root_path(config_root, sizeof(config_root));
+	}
+
+	if (ai >= argc) {
+		pick_and_apply(config_root, NULL, 0);
+		return 0;
+	}
+
+	if (strcmp(argv[ai], "-h") == 0 || strcmp(argv[ai], "--help") == 0) {
+		usage();
+		return 0;
+	}
+
+	if (strcmp(argv[ai], "--list") == 0) {
+		char themesdir[TS_PATH_MAX];
+		char **names;
+		size_t n, i;
+
+		pathf(themesdir, sizeof(themesdir), "%s/themes", config_root);
+		names = list_conf_basenames(themesdir, &n);
+		for (i = 0; i < n; i++)
+			printf("%s\n", names[i]);
+		free_names(names, n);
+		return 0;
+	}
+
+	if (strcmp(argv[ai], "--current") == 0) {
+		char *cur = read_state();
+
+		printf("%s\n", cur ? cur : "none");
+		free(cur);
+		return 0;
+	}
+
+	if (strcmp(argv[ai], "wallpaper") == 0) {
+		cmd_wallpaper(config_root, argv + ai + 1, argc - ai - 1);
+		return 0;
+	}
+
+	{
+		char path[TS_PATH_MAX];
+
+		pathf(path, sizeof(path), "%s/themes/%s.conf", config_root, argv[ai]);
+		if (access(path, F_OK) == 0)
+			apply_theme(config_root, argv[ai]);
+		else
+			pick_and_apply(config_root, argv + ai, argc - ai);
+	}
+
+	return 0;
+}

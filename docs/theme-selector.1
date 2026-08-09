@@ -1,0 +1,323 @@
+.TH THEME-SELECTOR 1 "August 2026" "theme-selector VERSION" "General Commands Manual"
+.SH NAME
+theme-selector \- portable, config-driven theme switcher
+.SH SYNOPSIS
+.B theme-selector
+.RI [ theme ]
+.br
+.B theme-selector
+.RB [ \-\-config
+.IR dir ]
+.RB { \-\-list | \-\-current }
+.br
+.B theme-selector
+.RB [ \-\-config
+.IR dir ]
+.B wallpaper
+.RI [ "menu options..." ]
+.br
+.B theme-selector \-\-help
+
+.SH DESCRIPTION
+.B theme-selector
+is a generic engine for applying a named theme across any number of
+independently configured applications. It has no built-in knowledge of any
+specific application, color scheme, or reload mechanism \- everything is
+read from plain text files, so the whole setup is portable across machines
+and editable without recompiling or touching this program's own source.
+Its config directory holds the engine's own palettes/styles/themes/apps;
+each app's actual template is recommended to live next to the real file it
+becomes, not under the config directory (see
+.BR "THE CO-LOCATION CONVENTION" ).
+
+.PP
+A
+.I theme
+picks a
+.I palette
+(where colors come from) and a
+.I style
+(layout/animation-style variables), then renders every enabled
+.I app's
+template file(s) against a set of named variables specific to that app,
+and runs the app's reload command. Palettes and styles are directories:
+each holds an optional
+.B common
+file (variables every app sees) and, per app, an optional file named
+after that app (variables only it sees). Every individual file in a
+palette or style directory uses the same mechanism: a plain
+.B KEY = value
+file, or an executable script whose stdout is parsed the same way \- this
+is how a palette can be dynamically generated (e.g. from
+.BR pywal (1))
+with no special-casing anywhere in the engine.
+
+.SH OPTIONS
+
+.TP
+.IR theme
+Apply the named theme directly, no prompt. If the name doesn't match a
+configured theme, it (and anything after it) is instead passed through as
+extra arguments to the menu command used for interactive selection.
+
+.TP
+.B \-\-list
+Print the names of all configured themes, one per line.
+
+.TP
+.B \-\-current
+Print the name of the last applied theme, or
+.B none
+if no theme has been applied yet.
+
+.TP
+.BI \-\-config " dir"
+Use
+.I dir
+as the config directory instead of the default (see
+.BR FILES ).
+Must come before the subcommand.
+
+.TP
+.B wallpaper
+Delegate straight to
+.BR wallpaper-select (1),
+passing through any further arguments, then re-apply the current theme so
+a wallpaper-derived palette (pywal or similar) regenerates. A no-op for a
+static palette.
+
+.TP
+.B \-\-help
+Display usage information and exit.
+
+.SH CONFIGURATION
+Everything below lives under the config directory (see
+.BR FILES ).
+
+.SS Palettes and styles
+.I palettes/<name>
+and
+.I styles/<name>
+are both directories of named variable-set sources. Each may contain:
+.RS
+.TP
+.B common
+Variables every app sees. Optional.
+.TP
+.I <app>
+Variables only that app sees, named to match its
+.IR apps/<app>.conf .
+Optional, one per app that needs it.
+.RE
+.PP
+Every file, whichever kind, is loaded identically: if it is executable it
+is run and its stdout parsed as
+.BR "KEY = value" ;
+otherwise the file itself is parsed directly. Blank lines and lines
+starting with
+.B #
+are ignored. A missing
+.B common
+or per-app file is not an error \- it simply contributes no variables.
+.I palettes/<name>
+and
+.I styles/<name>
+must both exist as directories; a plain file in their place is an error.
+
+.PP
+When rendering app
+.IR X ,
+the engine builds
+.IR X 's
+variable set by merging, in order (later wins on collision):
+.IR styles/<style>/common ", "
+.IR styles/<style>/X ", "
+.IR palettes/<palette>/common ", "
+.IR palettes/<palette>/X ,
+then the theme's own literal overrides.
+
+.SS Themes
+.I themes/<name>.conf
+is a
+.B KEY = value
+file with three recognized keys:
+.RS
+.TP
+.B palette
+Name of the palette to use (required).
+.TP
+.B style
+Name of the style to use (required).
+.TP
+.B apps
+Space-separated allowlist of app names this theme applies to. If omitted,
+every enabled app is applied.
+.RE
+.PP
+Any other key is a literal override, applied last for every app \- overrides
+always win.
+
+.SS Apps
+.I apps/<name>.conf
+is an INI-like file:
+.RS
+.TP
+.B enabled
+.B yes
+or
+.B no
+(default
+.BR yes ).
+A disabled app is entirely skipped.
+.TP
+.B reload
+A shell command, run via
+.B sh \-c
+after every file below has been rendered. May be omitted.
+.TP
+.B [file]
+Starts a file entry. Repeatable. Each has:
+.RS
+.TP
+.B template
+Path to the template. Resolved in this order:
+.B ~/
+expands to
+.BR $HOME ;
+otherwise a leading
+.B /
+is an absolute path; otherwise it's relative to the config directory.
+.TP
+.B target
+Path the rendered file is written to (atomically).
+.B ~/
+is expanded to
+.BR $HOME .
+.RE
+.RE
+.PP
+.BR template ", " target ", and " reload
+are all macro-substituted before use, so a template path can itself depend
+on a theme variable (see
+.BR MACROS ),
+picking a different backing file per style without any conditional logic
+in the engine.
+
+.SH THE CO-LOCATION CONVENTION
+The engine doesn't care where a template lives \- config-directory-relative
+and absolute paths both work \- but the recommended convention is
+to put every template
+.B next to the real file it becomes,
+using a
+.B ~/
+path and a
+.B .template
+suffix:
+.RS
+.PP
+.I ~/.config/dunst/dunstrc.template
+.RB "\ \(-> " target " " ~/.config/dunst/dunstrc
+.RE
+.PP
+This is deliberate: apps change, config file formats change, and none of
+that should ever require touching this program's source or its own config
+directory. With co-located templates, adding, updating, or retiring a
+themed file is entirely local to
+.I that app's own config directory
+\- open
+.IR ~/.config/dunst/ ,
+see both the template and the generated file sitting right next to each
+other, edit the former. Nothing under
+.I ~/.config/theme-selector/
+needs to change, and nothing in this program's own repository is involved
+at all once the config directory and the app's template exist.
+
+.PP
+When one target needs a different template per style or palette (picom's
+rounded-vs-square corner config, for instance), embed the macro in the
+.I filename
+itself rather than the directory \- still co-located, still just two files
+sitting next to their one shared target:
+.RS
+.PP
+.I ~/.config/picom/include/global-appearance.conf.@STYLE@.template
+.RB "\ \(-> " target " " ~/.config/picom/include/global-appearance.conf
+.RE
+.PP
+resolves to
+.I global-appearance.conf.fancy.template
+or
+.I global-appearance.conf.plain.template
+depending on the active theme's
+.B STYLE
+variable (every style file is expected to set one \- see
+.B "Palettes and styles"
+above).
+
+.SH MACROS
+Template, target, and reload strings all go through the same substitution:
+every
+.B @NAME@
+matching a resolved theme variable is replaced with its value.
+.B @NAME@
+for an unrecognized
+.I NAME
+is left untouched, so incidental
+.B @
+characters elsewhere in a config file are never a hazard. A macro name
+never crosses a newline.
+
+.SH FILES
+
+.TP
+.I $XDG_CONFIG_HOME/theme-selector/
+(or
+.IR $HOME/.config/theme-selector/ )
+Config directory: palettes, styles, themes, apps, and any helper scripts
+an app's
+.B reload
+references. Templates are deliberately
+.B not
+kept here \- see
+.BR "THE CO-LOCATION CONVENTION" .
+
+.TP
+.I $XDG_STATE_HOME/theme-selector/current
+(or
+.IR $HOME/.local/state/theme-selector/current )
+Name of the last applied theme.
+
+.SH ENVIRONMENT
+
+.TP
+.B MENUCMD
+Menu command used for interactive theme selection, split on whitespace
+(default
+.BR dmenu ).
+Matches
+.BR wallpaper-select (1)'s
+convention.
+
+.SH EXAMPLES
+
+.TP
+Apply a theme directly:
+.B theme-selector catppuccin
+
+.TP
+Pick interactively via a vertical dmenu:
+.B theme-selector -l 10
+
+.TP
+Pick a new wallpaper and regenerate a pywal-based theme's colors:
+.B theme-selector wallpaper -c -l 10
+
+.SH SEE ALSO
+.BR wallpaper-select (1),
+.BR wal (1)
+
+.SH AUTHOR
+Written by Dimitris Gerasimou.
+
+.SH LICENSE
+GNU General Public License v3.
