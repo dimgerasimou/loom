@@ -25,7 +25,4 @@ void        kv_set(KV *kv, const char *key, const char *val);
 /* Returns the value for key, or NULL if not present. */
 const char *kv_get(const KV *kv, const char *key);
 
-/* Copies every entry of src into dst, overwriting on collision. */
-void        kv_merge(KV *dst, const KV *src);
-
 #endif /* LOOM_KV_H */

@@ -11,8 +11,31 @@
 
 #include "buf.h"
 #include "source.h"
+#include "template.h"
 #include "theme.h"
 #include "utils.h"
+
+/* Merges src into dst, macro-expanding each src value against dst first -
+ * so a value can reference (via "@NAME@") any variable already set by an
+ * earlier-merged layer, or by an earlier line within src itself, since dst
+ * picks up each src entry immediately after expanding it. A reference to a
+ * variable defined later (in this file or a later-merged layer) is left
+ * as literal "@NAME@" text, same as template_substitute's usual rule -
+ * there's no multi-pass resolution. src itself is never modified, so it's
+ * safe to call this more than once against the same src (e.g. a theme's
+ * overrides, re-expanded per app). */
+static void
+merge_expanded(KV *dst, const KV *src)
+{
+	size_t i;
+
+	for (i = 0; i < src->len; i++) {
+		char *expanded = template_substitute(src->items[i].val, dst);
+
+		kv_set(dst, src->items[i].key, expanded);
+		free(expanded);
+	}
+}
 
 /* Merges dir/file into dst if it exists; a missing optional layer is not
  * an error, it just contributes nothing. */
@@ -30,25 +53,67 @@ merge_layer(KV *dst, const char *dir, const char *file)
 	if (!kv)
 		return;
 
-	kv_merge(dst, kv);
+	merge_expanded(dst, kv);
 	kv_free(kv);
 }
 
+static int
+is_dir(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 static char *
-resolve_dir(const char *config_root, const char *kind, const char *name,
-            const char *theme_name)
+resolve_dir(const char *config_root, const char *type, const char *name)
 {
 	char path[TS_PATH_MAX];
 	struct stat st;
 
-	pathf(path, sizeof(path), "%s/%ss/%s", config_root, kind, name);
+	pathf(path, sizeof(path), "%s/modules/%s/%s", config_root, type, name);
 	if (stat(path, &st) != 0)
-		die("theme '%s': %s '%s' not found (%s)", theme_name, kind, name, path);
+		die("module '%s': preset '%s' not found (%s)", type, name, path);
 	if (!S_ISDIR(st.st_mode))
-		die("theme '%s': %s '%s' must be a directory of per-app files (%s)",
-		    theme_name, kind, name, path);
+		die("module '%s': preset '%s' must be a directory of per-app files (%s)",
+		    type, name, path);
 
 	return estrdup(path);
+}
+
+static ModuleRef *
+find_module(Theme *t, const char *type)
+{
+	size_t i;
+
+	for (i = 0; i < t->nmodules; i++)
+		if (strcmp(t->modules[i].type, type) == 0)
+			return &t->modules[i];
+
+	return NULL;
+}
+
+static void
+set_module(Theme *t, const char *type, const char *name, char *dir)
+{
+	ModuleRef *m = find_module(t, type);
+
+	if (m) {
+		free(m->name);
+		free(m->dir);
+		m->name = estrdup(name);
+		m->dir = dir;
+		return;
+	}
+
+	if (t->nmodules == t->modulecap) {
+		t->modulecap = t->modulecap ? t->modulecap * 2 : 4;
+		t->modules = erealloc(t->modules, t->modulecap * sizeof(*t->modules));
+	}
+	m = &t->modules[t->nmodules++];
+	m->type = estrdup(type);
+	m->name = estrdup(name);
+	m->dir = dir;
 }
 
 Theme *
@@ -56,7 +121,6 @@ theme_resolve(const char *config_root, const char *name)
 {
 	char path[TS_PATH_MAX];
 	char *text, *copy, *line, *saveptr;
-	char *palette_name = NULL, *style_name = NULL;
 	KV *overrides;
 	Theme *t;
 
@@ -75,6 +139,7 @@ theme_resolve(const char *config_root, const char *name)
 	for (line = strtok_r(copy, "\n", &saveptr); line;
 	     line = strtok_r(NULL, "\n", &saveptr)) {
 		char *eq, *key, *val;
+		char typedir[TS_PATH_MAX];
 
 		key = strtrim(line);
 		if (!*key || *key == '#')
@@ -93,33 +158,22 @@ theme_resolve(const char *config_root, const char *name)
 		if (!*key)
 			continue;
 
-		if (strcmp(key, "palette") == 0) {
-			free(palette_name);
-			palette_name = estrdup(val);
-		} else if (strcmp(key, "style") == 0) {
-			free(style_name);
-			style_name = estrdup(val);
-		} else if (strcmp(key, "apps") == 0) {
+		if (strcmp(key, "apps") == 0) {
 			free(t->apps);
 			t->apps = split_words(val, &t->napps);
-		} else {
-			kv_set(overrides, key, val);
+			continue;
 		}
+
+		pathf(typedir, sizeof(typedir), "%s/modules/%s", config_root, key);
+		if (is_dir(typedir))
+			set_module(t, key, val, resolve_dir(config_root, key, val));
+		else
+			kv_set(overrides, key, val);
 	}
 	free(copy);
 	free(text);
 
-	if (!palette_name)
-		die("theme '%s': missing 'palette ='", name);
-	if (!style_name)
-		die("theme '%s': missing 'style ='", name);
-
-	t->style_dir = resolve_dir(config_root, "style", style_name, name);
-	t->palette_dir = resolve_dir(config_root, "palette", palette_name, name);
 	t->overrides = overrides;
-
-	free(palette_name);
-	free(style_name);
 
 	return t;
 }
@@ -132,8 +186,12 @@ theme_free(Theme *t)
 	if (!t)
 		return;
 
-	free(t->style_dir);
-	free(t->palette_dir);
+	for (i = 0; i < t->nmodules; i++) {
+		free(t->modules[i].type);
+		free(t->modules[i].name);
+		free(t->modules[i].dir);
+	}
+	free(t->modules);
 	kv_free(t->overrides);
 	for (i = 0; i < t->napps; i++)
 		free(t->apps[i]);
@@ -141,16 +199,24 @@ theme_free(Theme *t)
 	free(t);
 }
 
+void
+theme_override_module(Theme *t, const char *config_root, const char *type,
+                       const char *name)
+{
+	set_module(t, type, name, resolve_dir(config_root, type, name));
+}
+
 KV *
 theme_vars_for_app(const Theme *t, const char *app_name)
 {
 	KV *vars = kv_create();
+	size_t i;
 
-	merge_layer(vars, t->style_dir, "common");
-	merge_layer(vars, t->style_dir, app_name);
-	merge_layer(vars, t->palette_dir, "common");
-	merge_layer(vars, t->palette_dir, app_name);
-	kv_merge(vars, t->overrides);
+	for (i = 0; i < t->nmodules; i++) {
+		merge_layer(vars, t->modules[i].dir, "common");
+		merge_layer(vars, t->modules[i].dir, app_name);
+	}
+	merge_expanded(vars, t->overrides);
 
 	return vars;
 }

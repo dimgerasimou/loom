@@ -75,12 +75,3 @@ kv_get(const KV *kv, const char *key)
 
 	return NULL;
 }
-
-void
-kv_merge(KV *dst, const KV *src)
-{
-	size_t i;
-
-	for (i = 0; i < src->len; i++)
-		kv_set(dst, src->items[i].key, src->items[i].val);
-}

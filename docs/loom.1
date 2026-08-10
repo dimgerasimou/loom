@@ -16,6 +16,24 @@ loom \- portable, config-driven theme switcher
 .B wallpaper
 .RI [ "menu options..." ]
 .br
+.B loom
+.RB [ \-\-config
+.IR dir ]
+.B module list
+.RI [ type ]
+.br
+.B loom
+.RB [ \-\-config
+.IR dir ]
+.B module current
+.RI [ type ]
+.br
+.B loom
+.RB [ \-\-config
+.IR dir ]
+.B module set
+.I type name
+.br
 .B loom \-\-help
 
 .SH DESCRIPTION
@@ -25,27 +43,31 @@ independently configured applications. It has no built-in knowledge of any
 specific application, color scheme, or reload mechanism \- everything is
 read from plain text files, so the whole setup is portable across machines
 and editable without recompiling or touching this program's own source.
-Its config directory holds the engine's own palettes/styles/themes/apps;
-each app's actual template is recommended to live next to the real file it
+Its config directory holds the engine's own modules/themes/apps; each
+app's actual template is recommended to live next to the real file it
 becomes, not under the config directory (see
 .BR "THE CO-LOCATION CONVENTION" ).
 
 .PP
 A
 .I theme
-picks a
-.I palette
-(where colors come from) and a
-.I style
-(layout/animation-style variables), then renders every enabled
+selects a preset for zero or more
+.I modules
+(independently composable axes such as where colors come from or which
+layout/animation-style variables apply), then renders every enabled
 .I app's
 template file(s) against a set of named variables specific to that app,
-and runs the app's reload command. Palettes and styles are directories:
-each holds an optional
+and runs the app's reload command. A module
+.I type
+is simply a directory name under
+.IR modules/ ;
+the engine has no built\-in notion of "palette" or "style" \- it
+discovers whatever types exist on disk. Within a type, each preset is a
+directory: it holds an optional
 .B common
 file (variables every app sees) and, per app, an optional file named
 after that app (variables only it sees). Every individual file in a
-palette or style directory uses the same mechanism: a plain
+module preset directory uses the same mechanism: a plain
 .B KEY = value
 file, or an executable script whose stdout is parsed the same way \- this
 is how a palette can be dynamically generated (e.g. from
@@ -83,8 +105,44 @@ Must come before the subcommand.
 Delegate straight to
 .BR wallpaper-select (1),
 passing through any further arguments, then re-apply the current theme so
-a wallpaper-derived palette (pywal or similar) regenerates. A no-op for a
-static palette.
+a wallpaper-derived module (pywal or similar) regenerates. A no-op for a
+static one.
+
+.TP
+.BI "module list " "[type]"
+With no
+.IR type ,
+print the names of all module types (directories under
+.IR modules/ ).
+Given a
+.IR type ,
+print the preset names under
+.IR modules/type .
+
+.TP
+.BI "module current " "[type]"
+Print the currently applied theme's active module selections, one
+.I "type = preset"
+line each, or (given a
+.IR type )
+just that one preset's name \- or
+.B none
+if that type isn't selected by the current theme. Prints
+.B none
+if no theme has been applied yet.
+
+.TP
+.BI "module set " "type name"
+Re-apply the currently applied theme once, with
+.I type
+overridden to preset
+.IR name ,
+without editing or persisting anything: the state file and
+.I themes/<name>.conf
+are left untouched, so the next ordinary apply reverts to the theme's own
+selection. Dies if no theme has been applied yet, or if
+.I modules/type/name
+doesn't exist.
 
 .TP
 .B \-\-help
@@ -94,11 +152,15 @@ Display usage information and exit.
 Everything below lives under the config directory (see
 .BR FILES ).
 
-.SS Palettes and styles
-.I palettes/<name>
-and
-.I styles/<name>
-are both directories of named variable-set sources. Each may contain:
+.SS Modules
+.I modules/<type>
+is a directory whose name is itself the module type \- there is no fixed
+set of types; the engine discovers whatever exists under
+.IR modules/ .
+Each
+.I modules/<type>/<name>
+is a preset: a directory of named variable-set sources. Each may
+contain:
 .RS
 .TP
 .B common
@@ -110,8 +172,8 @@ Variables only that app sees, named to match its
 Optional, one per app that needs it.
 .RE
 .PP
-Every file, whichever kind, is loaded identically: if it is executable it
-is run and its stdout parsed as
+Every file, in any module preset, is loaded identically: if it is
+executable it is run and its stdout parsed as
 .BR "KEY = value" ;
 otherwise the file itself is parsed directly. Blank lines and lines
 starting with
@@ -119,43 +181,65 @@ starting with
 are ignored. A missing
 .B common
 or per-app file is not an error \- it simply contributes no variables.
-.I palettes/<name>
-and
-.I styles/<name>
-must both exist as directories; a plain file in their place is an error.
+.I modules/<type>/<name>
+must exist as a directory when selected by a theme; a plain file in its
+place is an error.
 
 .PP
 When rendering app
 .IR X ,
 the engine builds
 .IR X 's
-variable set by merging, in order (later wins on collision):
-.IR styles/<style>/common ", "
-.IR styles/<style>/X ", "
-.IR palettes/<palette>/common ", "
-.IR palettes/<palette>/X ,
-then the theme's own literal overrides.
+variable set by merging, in the order the theme selected its modules
+(later wins on collision), each contributing
+.IR modules/<type>/<name>/common " then " modules/<type>/<name>/X ,
+then the theme's own literal overrides \- always last, always highest
+priority.
+
+.PP
+A value in any of these files may itself use
+.B @NAME@
+to reference a variable already set by an earlier-merged layer, or by an
+earlier line in the same file \- the same substitution described in
+.BR MACROS .
+This lets a preset reuse its own variables (e.g. an
+.B ACCENT
+defined in terms of a
+.B BACKGROUND
+set two lines above) or build on an earlier module's (e.g. a
+.I style
+preset referencing a color its
+.I palette
+already set). A reference to a variable that isn't set yet \- defined
+later in the file, or by a module merged later \- is left as literal
+.B @NAME@
+text; there is no multi-pass resolution, so define before use.
 
 .SS Themes
 .I themes/<name>.conf
 is a
 .B KEY = value
-file with three recognized keys:
+file. A key is a module selection exactly when
+.I modules/<key>
+exists as a directory \- its value names the preset to use, e.g.
+.B palette = nord
+selects
+.IR modules/palette/nord .
+A theme may select zero, one, or many module types, and the order they
+appear in the file sets their merge priority (see
+.BR Modules ).
+Two keys are reserved outside of that rule:
 .RS
-.TP
-.B palette
-Name of the palette to use (required).
-.TP
-.B style
-Name of the style to use (required).
 .TP
 .B apps
 Space-separated allowlist of app names this theme applies to. If omitted,
 every enabled app is applied.
 .RE
 .PP
-Any other key is a literal override, applied last for every app \- overrides
-always win.
+Any other key \- one that doesn't match a
+.I modules/
+subdirectory \- is a literal override, applied last for every app;
+overrides always win over every module.
 
 .SS Apps
 .I apps/<name>.conf
@@ -233,7 +317,7 @@ needs to change, and nothing in this program's own repository is involved
 at all once the config directory and the app's template exist.
 
 .PP
-When one target needs a different template per style or palette (picom's
+When one target needs a different template per module preset (picom's
 rounded-vs-square corner config, for instance), embed the macro in the
 .I filename
 itself rather than the directory \- still co-located, still just two files
@@ -250,15 +334,18 @@ or
 .I global-appearance.conf.plain.template
 depending on the active theme's
 .B STYLE
-variable (every style file is expected to set one \- see
-.B "Palettes and styles"
+variable (a convention, not special-cased by the engine \- every style
+preset is expected to set one \- see
+.B Modules
 above).
 
 .SH MACROS
-Template, target, and reload strings all go through the same substitution:
-every
+Template, target, and reload strings, and module/override values
+themselves (see
+.BR Modules ),
+all go through the same substitution: every
 .B @NAME@
-matching a resolved theme variable is replaced with its value.
+matching a resolved variable is replaced with its value.
 .B @NAME@
 for an unrecognized
 .I NAME
@@ -273,8 +360,7 @@ never crosses a newline.
 .I $XDG_CONFIG_HOME/loom/
 (or
 .IR $HOME/.config/loom/ )
-Config directory: palettes, styles, themes, apps, and any helper scripts
-an app's
+Config directory: modules, themes, apps, and any helper scripts an app's
 .B reload
 references. Templates are deliberately
 .B not
@@ -311,6 +397,14 @@ Pick interactively via a vertical dmenu:
 .TP
 Pick a new wallpaper and regenerate a pywal-based theme's colors:
 .B loom wallpaper -c -l 10
+
+.TP
+List the presets available for the "style" module type:
+.B loom module list style
+
+.TP
+Try the "rounded" style against the current theme, without committing to it:
+.B loom module set style rounded
 
 .SH SEE ALSO
 .BR wallpaper-select (1),

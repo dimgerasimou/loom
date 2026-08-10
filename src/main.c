@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -27,14 +28,26 @@ usage(void)
 	    "       %s --list\n"
 	    "       %s --current\n"
 	    "       %s [--config dir] wallpaper [menu options...]\n"
+	    "       %s [--config dir] module list [type]\n"
+	    "       %s [--config dir] module current [type]\n"
+	    "       %s [--config dir] module set <type> <name>\n"
 	    "\n"
 	    "With no arguments, prompts (via $MENUCMD, default dmenu) to pick one\n"
 	    "of the themes in <config>/themes and applies it. A known theme name\n"
 	    "applies it directly, with no prompt.\n"
 	    "\n"
 	    "'wallpaper' delegates to wallpaper-select, then re-applies the\n"
-	    "current theme so any wallpaper-derived palette regenerates.\n",
-	    get_name(), get_name(), get_name(), get_name());
+	    "current theme so any wallpaper-derived module (e.g. a pywal palette)\n"
+	    "regenerates.\n"
+	    "\n"
+	    "'module' inspects or one-shot overrides a single module type of the\n"
+	    "currently applied theme: 'list' names module types (or, given one,\n"
+	    "the presets under it); 'current' prints the active preset(s); 'set'\n"
+	    "re-renders the current theme with that type swapped to a different\n"
+	    "preset, without editing or persisting anything - the next normal\n"
+	    "apply reverts to the theme file's own selection.\n",
+	    get_name(), get_name(), get_name(), get_name(), get_name(), get_name(),
+	    get_name());
 }
 
 static void
@@ -109,6 +122,55 @@ list_conf_basenames(const char *dir, size_t *out_n)
 	return names;
 }
 
+static int
+is_dir_path(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* Lists the directory names directly under dir, sorted, skipping "." and
+ * "..". Used to list module types (<config>/modules) and presets
+ * (<config>/modules/<type>). */
+static char **
+list_subdirs(const char *dir, size_t *out_n)
+{
+	DIR *d;
+	struct dirent *de;
+	char **names = NULL;
+	size_t n = 0, cap = 0;
+
+	d = opendir(dir);
+	if (!d) {
+		*out_n = 0;
+		return NULL;
+	}
+
+	while ((de = readdir(d))) {
+		char path[TS_PATH_MAX];
+		struct stat st;
+
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+			continue;
+
+		pathf(path, sizeof(path), "%s/%s", dir, de->d_name);
+		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+			continue;
+
+		if (n == cap) {
+			cap = cap ? cap * 2 : 8;
+			names = erealloc(names, cap * sizeof(*names));
+		}
+		names[n++] = estrdup(de->d_name);
+	}
+	closedir(d);
+
+	qsort(names, n, sizeof(*names), cmp_str);
+	*out_n = n;
+	return names;
+}
+
 static void
 free_names(char **names, size_t n)
 {
@@ -167,17 +229,16 @@ read_state(void)
 	return estrdup(line);
 }
 
+/* Renders every enabled, allowed app's template(s) under theme t and runs
+ * its reload command. Shared by a full theme apply and a one-shot
+ * `module set` re-render - neither writes state or prints here, that's
+ * the caller's call. */
 static void
-apply_theme(const char *config_root, const char *name)
+render_theme(const char *config_root, const Theme *t)
 {
-	Theme *t;
 	char appsdir[TS_PATH_MAX];
 	char **appnames;
 	size_t napps, i;
-
-	t = theme_resolve(config_root, name);
-	if (!t)
-		die("unknown theme '%s'", name);
 
 	pathf(appsdir, sizeof(appsdir), "%s/apps", config_root);
 	appnames = list_conf_basenames(appsdir, &napps);
@@ -205,6 +266,18 @@ apply_theme(const char *config_root, const char *name)
 	}
 
 	free_names(appnames, napps);
+}
+
+static void
+apply_theme(const char *config_root, const char *name)
+{
+	Theme *t;
+
+	t = theme_resolve(config_root, name);
+	if (!t)
+		die("unknown theme '%s'", name);
+
+	render_theme(config_root, t);
 	theme_free(t);
 
 	write_state(name);
@@ -361,6 +434,120 @@ cmd_wallpaper(const char *config_root, char **args, int nargs)
 	}
 }
 
+static void
+module_usage(void)
+{
+	argerr(
+	    "usage: %s module list [type]\n"
+	    "       %s module current [type]\n"
+	    "       %s module set <type> <name>",
+	    get_name(), get_name(), get_name());
+}
+
+static void
+cmd_module_list(const char *config_root, char **args, int nargs)
+{
+	char dir[TS_PATH_MAX];
+	char **names;
+	size_t n, i;
+
+	if (nargs == 0) {
+		pathf(dir, sizeof(dir), "%s/modules", config_root);
+	} else {
+		pathf(dir, sizeof(dir), "%s/modules/%s", config_root, args[0]);
+		if (!is_dir_path(dir))
+			die("unknown module type '%s'", args[0]);
+	}
+
+	names = list_subdirs(dir, &n);
+	for (i = 0; i < n; i++)
+		printf("%s\n", names[i]);
+	free_names(names, n);
+}
+
+static void
+cmd_module_current(const char *config_root, char **args, int nargs)
+{
+	char *current;
+	Theme *t;
+	size_t i;
+
+	current = read_state();
+	if (!current) {
+		printf("none\n");
+		return;
+	}
+
+	t = theme_resolve(config_root, current);
+	if (!t)
+		die("current theme '%s' no longer exists", current);
+
+	if (nargs > 0) {
+		int found = 0;
+
+		for (i = 0; i < t->nmodules; i++) {
+			if (strcmp(t->modules[i].type, args[0]) == 0) {
+				printf("%s\n", t->modules[i].name);
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+			printf("none\n");
+	} else {
+		for (i = 0; i < t->nmodules; i++)
+			printf("%s = %s\n", t->modules[i].type, t->modules[i].name);
+	}
+
+	theme_free(t);
+	free(current);
+}
+
+static void
+cmd_module_set(const char *config_root, char **args, int nargs)
+{
+	char *current;
+	Theme *t;
+
+	if (nargs != 2)
+		module_usage();
+
+	current = read_state();
+	if (!current)
+		die("no theme applied yet; run `%s <name>` first", get_name());
+
+	t = theme_resolve(config_root, current);
+	if (!t)
+		die("current theme '%s' no longer exists", current);
+
+	theme_override_module(t, config_root, args[0], args[1]);
+	render_theme(config_root, t);
+	printf("applied theme '%s' with %s = %s\n", current, args[0], args[1]);
+
+	theme_free(t);
+	free(current);
+}
+
+/* Dispatches `loom module <list|current|set> [args...]`. Unlike a full
+ * theme apply, `set` never touches the state file - it's a one-shot
+ * re-render, not a persisted choice; the next plain apply reverts to
+ * whatever the current theme's own file says. */
+static void
+cmd_module(const char *config_root, char **args, int nargs)
+{
+	if (nargs < 1)
+		module_usage();
+
+	if (strcmp(args[0], "list") == 0)
+		cmd_module_list(config_root, args + 1, nargs - 1);
+	else if (strcmp(args[0], "current") == 0)
+		cmd_module_current(config_root, args + 1, nargs - 1);
+	else if (strcmp(args[0], "set") == 0)
+		cmd_module_set(config_root, args + 1, nargs - 1);
+	else
+		module_usage();
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -409,6 +596,11 @@ main(int argc, char *argv[])
 
 	if (strcmp(argv[ai], "wallpaper") == 0) {
 		cmd_wallpaper(config_root, argv + ai + 1, argc - ai - 1);
+		return 0;
+	}
+
+	if (strcmp(argv[ai], "module") == 0) {
+		cmd_module(config_root, argv + ai + 1, argc - ai - 1);
 		return 0;
 	}
 
