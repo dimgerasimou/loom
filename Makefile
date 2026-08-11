@@ -19,7 +19,7 @@ ifneq (,$(findstring gcc,$(shell $(CC) --version 2>/dev/null)))
 DEBUG_CFLAGS += -fanalyzer
 endif
 
-PREFIX    ?= $(HOME)/.local
+PREFIX    ?= /usr/local
 MANPREFIX ?= ${PREFIX}/share/man
 
 SRCDIR   := src
