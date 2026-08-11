@@ -276,12 +276,13 @@ app's variable set. See `man loom` for the full key reference.
 make install
 ```
 
-Installs the `loom` binary and man page to `$PREFIX` (default
-`$HOME/.local`; override `PREFIX`/`DESTDIR` as usual). It does not create
-or seed any config - see **Setting up a theme from scratch** above.
+Installs the `loom` binary, man page, and shell completions (bash, zsh,
+fish) to `$PREFIX` (default `/usr/local`; override `PREFIX`/`DESTDIR` as
+usual). It does not create or seed any config - see **Setting up a theme
+from scratch** above.
 
-`make uninstall` removes the binary and man page; your config under
-`~/.config/loom` (and any app templates) is untouched.
+`make uninstall` removes the binary, man page, and completions; your
+config under `~/.config/loom` (and any app templates) is untouched.
 
 ```sh
 make debug   # AddressSanitizer/UBSan build, for development

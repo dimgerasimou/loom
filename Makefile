@@ -27,6 +27,11 @@ BUILDDIR := build
 BINDIR   := $(BUILDDIR)/bin
 OBJDIR   := $(BUILDDIR)/obj
 DOCDIR   := docs
+COMPDIR  := completions
+
+BASHCOMPPREFIX ?= $(PREFIX)/share/bash-completion/completions
+ZSHCOMPPREFIX  ?= $(PREFIX)/share/zsh/site-functions
+FISHCOMPPREFIX ?= $(PREFIX)/share/fish/vendor_completions.d
 
 BIN    := loom
 SRCS   := main.c theme.c app.c source.c template.c kv.c buf.c utils.c
@@ -80,10 +85,18 @@ install: $(TARGET)
 	@install -d $(DESTDIR)$(MANPREFIX)/man1
 	@sed "s/VERSION/$(VERSION)/g" < $(DOCDIR)/$(BIN).1 > $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1
 	@chmod 644 $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1
+	@$(PRINTF) "$(COLOR_CYAN)Installing shell completions at:$(COLOR_RESET) %s\n" "$(DESTDIR)$(PREFIX)/share/{bash-completion,zsh,fish}"
+	@install -d $(DESTDIR)$(BASHCOMPPREFIX)
+	@install -m 644 $(COMPDIR)/$(BIN).bash $(DESTDIR)$(BASHCOMPPREFIX)/$(BIN)
+	@install -d $(DESTDIR)$(ZSHCOMPPREFIX)
+	@install -m 644 $(COMPDIR)/$(BIN).zsh $(DESTDIR)$(ZSHCOMPPREFIX)/_$(BIN)
+	@install -d $(DESTDIR)$(FISHCOMPPREFIX)
+	@install -m 644 $(COMPDIR)/$(BIN).fish $(DESTDIR)$(FISHCOMPPREFIX)/$(BIN).fish
 
 uninstall:
 	@$(PRINTF) "$(COLOR_CYAN)Uninstalling $(BIN) from:$(COLOR_RESET) %s\n" "$(DESTDIR)$(PREFIX)/bin/$(BIN)"
 	@rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN) $(DESTDIR)$(MANPREFIX)/man1/$(BIN).1
+	@rm -f $(DESTDIR)$(BASHCOMPPREFIX)/$(BIN) $(DESTDIR)$(ZSHCOMPPREFIX)/_$(BIN) $(DESTDIR)$(FISHCOMPPREFIX)/$(BIN).fish
 
 -include $(DEPS)
 
