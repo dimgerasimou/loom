@@ -15,4 +15,23 @@
  */
 char *template_substitute(const char *text, const KV *vars);
 
+/*
+ * As template_substitute(), but if missing is non-NULL it is set to a
+ * newly malloc'd copy of the first macro name that had no value (or NULL
+ * if every macro resolved). Callers that write the result to a live
+ * config file use this to refuse the write instead of shipping a literal
+ * "@NAME@" into something that has to parse as a color, font, or number.
+ */
+char *template_substitute_check(const char *text, const KV *vars,
+                                 char **missing);
+
+/*
+ * Returns a newly malloc'd copy of the first "@NAME@" still present in
+ * text, or NULL if there are none. Run over already-substituted output it
+ * catches macros that leaked in through a module *value* (a module may
+ * reference a variable defined later, which merge_expanded leaves as
+ * literal text) rather than straight from the template.
+ */
+char *template_find_macro(const char *text);
+
 #endif /* LOOM_TEMPLATE_H */

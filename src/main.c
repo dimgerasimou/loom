@@ -229,42 +229,75 @@ read_state(void)
 	return estrdup(line);
 }
 
-/* Renders every enabled, allowed app's template(s) under theme t and runs
- * its reload command. Shared by a full theme apply and a one-shot
- * `module set` re-render - neither writes state or prints here, that's
- * the caller's call. */
+/* Renders every enabled, allowed app's template(s) under theme t, then
+ * writes them and runs each reload command. Shared by a full theme apply
+ * and a one-shot `module set` re-render - neither writes state or prints
+ * here, that's the caller's call.
+ *
+ * Deliberately two-phase. Every module source is loaded up front, and
+ * every template is rendered into memory, before a single byte is
+ * written: a generated palette that fails, or a macro that resolves to
+ * nothing, then aborts the whole apply with the session untouched.
+ * Interleaving render and write is what let a failed `wal` run put a
+ * literal "@BG@" into Xresources and take dwm down with it. */
 static void
-render_theme(const char *config_root, const Theme *t)
+render_theme(const char *config_root, Theme *t)
 {
 	char appsdir[TS_PATH_MAX];
 	char **appnames;
-	size_t napps, i;
+	char **allowed;
+	Rendered **rendered;
+	size_t napps, nallowed = 0, nrendered = 0, i;
 
 	pathf(appsdir, sizeof(appsdir), "%s/apps", config_root);
 	appnames = list_conf_basenames(appsdir, &napps);
-	if (!appnames)
+	if (!napps) {
 		warn("no apps configured under %s", appsdir);
+		free_names(appnames, napps);
+		return;
+	}
 
-	for (i = 0; i < napps; i++) {
+	allowed = emalloc(napps * sizeof(*allowed));
+	for (i = 0; i < napps; i++)
+		if (theme_allows_app(t, appnames[i]))
+			allowed[nallowed++] = appnames[i];
+
+	/* Loads (and caches) every module layer these apps could ask for,
+	 * running each generated source exactly once. Dies here if any of
+	 * them fails, before anything downstream has been touched. */
+	theme_preload(t, allowed, nallowed);
+
+	rendered = emalloc(napps * sizeof(*rendered));
+	for (i = 0; i < nallowed; i++) {
 		char apppath[TS_PATH_MAX];
 		App *a;
 		KV *vars;
+		Rendered *r;
 
-		if (!theme_allows_app(t, appnames[i]))
-			continue;
-
-		pathf(apppath, sizeof(apppath), "%s/%s.conf", appsdir, appnames[i]);
-		a = app_parse(apppath, appnames[i]);
+		pathf(apppath, sizeof(apppath), "%s/%s.conf", appsdir, allowed[i]);
+		a = app_parse(apppath, allowed[i]);
 		if (!a) {
-			warn("could not parse app '%s'", appnames[i]);
+			warn("could not parse app '%s'", allowed[i]);
 			continue;
 		}
-		vars = theme_vars_for_app(t, appnames[i]);
-		app_apply(a, vars, config_root);
+		vars = theme_vars_for_app(t, allowed[i]);
+		r = app_render(a, vars, config_root);
 		kv_free(vars);
 		app_free(a);
+
+		if (r)
+			rendered[nrendered++] = r;
 	}
 
+	/* Past this point nothing can fail the apply, so writes and reloads
+	 * run as a block. */
+	for (i = 0; i < nrendered; i++) {
+		app_commit(rendered[i]);
+		rendered_free(rendered[i]);
+	}
+
+	free(rendered);
+	free(allowed);
 	free_names(appnames, napps);
 }
 
@@ -294,6 +327,7 @@ run_menu(const char *list, const char *argv[])
 	int p[2][2];
 	pid_t pid;
 	ssize_t n;
+	size_t off, len;
 	int status;
 
 	if (pipe(p[TO_CHILD]) < 0 || pipe(p[FROM_CHILD]) < 0)
@@ -326,7 +360,15 @@ run_menu(const char *list, const char *argv[])
 	close(p[TO_CHILD][RD]);
 	close(p[FROM_CHILD][WR]);
 
-	(void)write(p[TO_CHILD][WR], list, strlen(list));
+	for (off = 0, len = strlen(list); off < len; ) {
+		ssize_t w = write(p[TO_CHILD][WR], list + off, len - off);
+
+		if (w < 0) {
+			warn("write to menu:");
+			break;
+		}
+		off += (size_t)w;
+	}
 	close(p[TO_CHILD][WR]);
 
 	n = read(p[FROM_CHILD][RD], buf, sizeof(buf) - 1);

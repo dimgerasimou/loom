@@ -21,17 +21,44 @@ typedef struct {
 	size_t   filecap;
 } App;
 
+/* One fully rendered file, held in memory until every app has rendered
+ * successfully. */
+typedef struct {
+	char *target;  /* expanded, macro-substituted destination */
+	char *content; /* rendered template */
+} RenderedFile;
+
+typedef struct {
+	char         *name;
+	char         *reload; /* macro-substituted; may be NULL */
+	RenderedFile *files;
+	size_t        nfiles;
+} Rendered;
+
 /* Parses an apps/<name>.conf file. Returns NULL if path can't be read. */
 App *app_parse(const char *path, const char *name);
 void app_free(App *a);
 
 /*
- * Renders every [file] entry against vars and writes it to its target
- * (atomically), then runs the reload command if set. A disabled app is a
- * no-op. Template/target/reload are all macro-substituted first, so they
- * may themselves depend on theme variables (e.g. picking a different
+ * Renders every [file] entry against vars, without touching the
+ * filesystem. Template/target/reload are all macro-substituted too, so
+ * they may themselves depend on theme variables (e.g. picking a different
  * template file per style).
+ *
+ * Dies if any macro can't be resolved. That is the whole reason rendering
+ * is split from writing: a leftover "@NAME@" reaching a live config is
+ * how a theme switch turns into a dead session - dwm calls die() the
+ * moment it can't parse a color out of Xresources. Failing here costs
+ * nothing, because nothing has been written yet.
+ *
+ * Returns NULL for a disabled app. Otherwise a Rendered the caller must
+ * rendered_free().
  */
-void app_apply(const App *a, const KV *vars, const char *config_root);
+Rendered *app_render(const App *a, const KV *vars, const char *config_root);
+
+/* Writes every rendered file (atomically), then runs the reload command
+ * if set. */
+void app_commit(const Rendered *r);
+void rendered_free(Rendered *r);
 
 #endif /* LOOM_APP_H */

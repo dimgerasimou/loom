@@ -49,6 +49,35 @@ expand_home(const char *path)
 	return out;
 }
 
+/*
+ * Substitutes text and refuses to hand back anything with a macro still
+ * in it. Two ways one survives: the template named a variable no selected
+ * module defines (caught by the missing out-param), or a module *value*
+ * referenced a variable defined later, which merge_expanded deliberately
+ * leaves literal and which would then be copied through verbatim (caught
+ * by the second scan).
+ */
+static char *
+substitute_strict(const char *text, const KV *vars, const char *app,
+                  const char *what)
+{
+	char *missing = NULL;
+	char *out = template_substitute_check(text, vars, &missing);
+	char *leftover;
+
+	if (missing)
+		die("%s: %s references @%s@, which no selected module defines; "
+		    "nothing was changed", app, what, missing);
+
+	leftover = template_find_macro(out);
+	if (leftover)
+		die("%s: %s still contains @%s@ after substitution (a module value "
+		    "references a variable defined later); nothing was changed",
+		    app, what, leftover);
+
+	return out;
+}
+
 static int
 write_file_atomic(const char *path, const char *data, size_t len)
 {
@@ -174,19 +203,43 @@ app_free(App *a)
 }
 
 void
-app_apply(const App *a, const KV *vars, const char *config_root)
+rendered_free(Rendered *r)
 {
+	size_t i;
+
+	if (!r)
+		return;
+
+	free(r->name);
+	free(r->reload);
+	for (i = 0; i < r->nfiles; i++) {
+		free(r->files[i].target);
+		free(r->files[i].content);
+	}
+	free(r->files);
+	free(r);
+}
+
+Rendered *
+app_render(const App *a, const KV *vars, const char *config_root)
+{
+	Rendered *r;
 	size_t i;
 
 	if (!a->enabled) {
 		vinfo("%s: disabled, skipping", a->name);
-		return;
+		return NULL;
 	}
 
+	r = ecalloc(1, sizeof(Rendered));
+	r->name = estrdup(a->name);
+	if (a->nfiles)
+		r->files = ecalloc(a->nfiles, sizeof(*r->files));
+
 	for (i = 0; i < a->nfiles; i++) {
-		char *tmpl_path, *target_path, *target_expanded;
+		char *tmpl_path, *target_path;
 		char resolved_tmpl[TS_PATH_MAX];
-		char *content, *rendered;
+		char *content;
 
 		if (!a->files[i].tmpl || !a->files[i].target) {
 			warn("%s: file entry #%zu missing template/target, skipping",
@@ -194,8 +247,10 @@ app_apply(const App *a, const KV *vars, const char *config_root)
 			continue;
 		}
 
-		tmpl_path = template_substitute(a->files[i].tmpl, vars);
-		target_path = template_substitute(a->files[i].target, vars);
+		tmpl_path = substitute_strict(a->files[i].tmpl, vars, a->name,
+		                              "template path");
+		target_path = substitute_strict(a->files[i].target, vars, a->name,
+		                                "target path");
 
 		if (tmpl_path[0] == '/' || tmpl_path[0] == '~') {
 			char *tmpl_expanded = expand_home(tmpl_path);
@@ -207,37 +262,48 @@ app_apply(const App *a, const KV *vars, const char *config_root)
 			      config_root, tmpl_path);
 		}
 
-		target_expanded = expand_home(target_path);
-
 		content = read_file(resolved_tmpl);
 		if (!content) {
 			warn("%s: could not read template %s", a->name, resolved_tmpl);
 			free(tmpl_path);
 			free(target_path);
-			free(target_expanded);
 			continue;
 		}
 
-		rendered = template_substitute(content, vars);
+		r->files[r->nfiles].target = expand_home(target_path);
+		r->files[r->nfiles].content =
+		    substitute_strict(content, vars, a->name, resolved_tmpl);
+		r->nfiles++;
+
 		free(content);
-
-		if (write_file_atomic(target_expanded, rendered, strlen(rendered)) != 0)
-			warn("%s: failed to write %s", a->name, target_expanded);
-		else
-			vinfo("%s: wrote %s", a->name, target_expanded);
-
-		free(rendered);
 		free(tmpl_path);
 		free(target_path);
-		free(target_expanded);
 	}
 
-	if (a->reload && *a->reload) {
-		char *cmd = template_substitute(a->reload, vars);
-		int rc = system(cmd);
+	if (a->reload && *a->reload)
+		r->reload = substitute_strict(a->reload, vars, a->name,
+		                              "reload command");
+
+	return r;
+}
+
+void
+app_commit(const Rendered *r)
+{
+	size_t i;
+
+	for (i = 0; i < r->nfiles; i++) {
+		if (write_file_atomic(r->files[i].target, r->files[i].content,
+		                      strlen(r->files[i].content)) != 0)
+			warn("%s: failed to write %s", r->name, r->files[i].target);
+		else
+			vinfo("%s: wrote %s", r->name, r->files[i].target);
+	}
+
+	if (r->reload && *r->reload) {
+		int rc = system(r->reload);
 
 		if (rc != 0)
-			warn("%s: reload command exited with status %d", a->name, rc);
-		free(cmd);
+			warn("%s: reload command exited with status %d", r->name, rc);
 	}
 }

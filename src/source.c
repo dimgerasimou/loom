@@ -11,6 +11,12 @@
 #include "source.h"
 #include "utils.h"
 
+/*
+ * Runs path with its stdout on a pipe and returns everything it wrote, or
+ * NULL if it failed. "Failed" includes exiting non-zero: a generated
+ * palette that couldn't do its job must not be mistaken for one that
+ * legitimately had nothing to say.
+ */
 static char *
 run_capture(const char *path)
 {
@@ -50,16 +56,29 @@ run_capture(const char *path)
 	close(p[0]);
 
 	if (waitpid(pid, &status, 0) < 0) {
-		warn("waitpid:");
-	} else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-		warn("%s exited with a non-zero status", path);
+		warn("waitpid(%s):", path);
+		free(out);
+		return NULL;
+	}
+
+	if (WIFSIGNALED(status)) {
+		warn("%s was killed by signal %d", path, WTERMSIG(status));
+		free(out);
+		return NULL;
+	}
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		warn("%s exited with status %d", path,
+		     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+		free(out);
+		return NULL;
 	}
 
 	return out;
 }
 
 static void
-parse_kv_text(const char *text, KV *kv)
+parse_kv_text(const char *text, KV *kv, const char *path)
 {
 	char *copy, *line, *saveptr;
 
@@ -75,7 +94,7 @@ parse_kv_text(const char *text, KV *kv)
 
 		eq = strchr(key, '=');
 		if (!eq) {
-			warn("ignoring malformed line: %s", key);
+			warn("%s: ignoring malformed line: %s", path, key);
 			continue;
 		}
 
@@ -86,6 +105,14 @@ parse_kv_text(const char *text, KV *kv)
 
 		if (!*key)
 			continue;
+
+		/* An empty value is almost always a generator that half
+		 * worked (e.g. a shell source that failed, leaving its
+		 * variables unset). It renders as an empty string, which
+		 * for a color or font is just as unusable as a leftover
+		 * macro - so say so loudly here. */
+		if (!*val)
+			warn("%s: '%s' has an empty value", path, key);
 
 		kv_set(kv, key, val);
 	}
@@ -108,7 +135,7 @@ load_kv_source(const char *path)
 		return NULL;
 
 	kv = kv_create();
-	parse_kv_text(text, kv);
+	parse_kv_text(text, kv, path);
 	free(text);
 
 	return kv;
