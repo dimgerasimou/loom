@@ -42,7 +42,7 @@ _loom_complete_options() {
 _loom_complete_commands() {
 	local -a cmds
 	cmds=(
-		'wallpaper:pick a wallpaper and re-apply the current theme'
+		'wallpaper:install a wallpaper and re-apply the current theme'
 		'module:inspect or override a module'
 	)
 	_describe -t commands 'command' cmds
@@ -52,6 +52,19 @@ _loom_complete_themes() {
 	local -a themes
 	themes=(${(f)"$(_loom_themes "$config_root")"})
 	_describe -t themes 'theme' themes
+}
+
+# Offered as full paths so completion works from any directory; the
+# menu's own labels are relative to <config>/wallpapers.
+_loom_complete_wallpapers() {
+	local -a walls
+	walls=(
+		"$config_root"/wallpapers/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
+		"$config_root"/wallpapers/*/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
+	)
+	_alternative \
+		"wallpapers:wallpaper:(${walls[*]})" \
+		'files:image:_files -g "*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)"'
 }
 
 _loom_complete_module_commands() {
@@ -89,6 +102,10 @@ _loom() {
 	fi
 
 	case $words[start] in
+	wallpaper)
+		((CURRENT == start + 1)) && _loom_complete_wallpapers
+		return
+		;;
 	module)
 		if ((CURRENT == start+1)); then
 			_loom_complete_module_commands

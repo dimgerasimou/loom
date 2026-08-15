@@ -20,6 +20,19 @@ _loom_themes()
 	done
 }
 
+# Wallpapers are offered as full paths so the completion is usable from
+# anywhere; the menu's own labels are relative to <config>/wallpapers.
+_loom_wallpapers()
+{
+	local dir=$1 f ext
+	for ext in jpg jpeg png webp bmp gif tif tiff; do
+		for f in "$dir"/wallpapers/*."$ext" "$dir"/wallpapers/*/*."$ext"; do
+			[[ -e $f ]] || continue
+			printf '%s\n' "$f"
+		done
+	done
+}
+
 _loom_module_types()
 {
 	local dir=$1 d
@@ -68,6 +81,12 @@ _loom()
 	fi
 
 	case ${words[start]} in
+	wallpaper)
+		if ((cword == start + 1)); then
+			COMPREPLY=($(compgen -W "$(_loom_wallpapers "$config_root")" -- "$cur"))
+			_filedir '@(jpg|jpeg|png|webp|bmp|gif|tif|tiff|JPG|JPEG|PNG)'
+		fi
+		;;
 	module)
 		if ((cword == start + 1)); then
 			COMPREPLY=($(compgen -W "list current set" -- "$cur"))

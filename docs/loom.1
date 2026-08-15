@@ -14,7 +14,7 @@ loom \- portable, config-driven theme switcher
 .RB [ \-\-config
 .IR dir ]
 .B wallpaper
-.RI [ "menu options..." ]
+.RI [ image | "menu options..." ]
 .br
 .B loom
 .RB [ \-\-config
@@ -101,12 +101,39 @@ as the config directory instead of the default (see
 Must come before the subcommand.
 
 .TP
-.B wallpaper
-Delegate straight to
-.BR wallpaper-select (1),
-passing through any further arguments, then re-apply the current theme so
-a wallpaper-derived module (pywal or similar) regenerates. A no-op for a
-static one.
+.BI "wallpaper " "[image | menu options...]"
+Install a wallpaper, then re-apply the current theme so a
+wallpaper\-derived module (pywal or similar) regenerates \- and so the
+wallpaper app's reload puts the new image on the root window. Given an
+.I image
+path, that file is used. Given nothing, or only arguments beginning with
+.BR \- ,
+prompt via
+.B $MENUCMD
+with the images in
+.IR wallpapers/<current\ theme>/ ,
+passing those arguments through to the menu.
+.IP
+Wallpapers are a plain directory keyed by theme name, not a module: a
+module is a set of variables merged into every app, and an image is
+neither a variable nor per\-app. A theme with no directory of its own \-
+or an empty one \- falls back to every image under
+.IR wallpapers/ ,
+labelled
+.IR <theme>/<file> .
+That fallback is what makes a generated palette work: it derives its
+colors from whatever image it is given, so restricting it to a set of its
+own would be backwards.
+.IP
+The chosen file is copied byte\-for\-byte to
+.I $XDG_STATE_HOME/loom/wallpaper.<ext>
+and
+.I $XDG_STATE_HOME/loom/wallpaper
+is pointed at it. Consumers read the latter: one stable path that does not
+change with the image's format, so nothing needs converting and no
+ImageMagick dependency is implied. Any previously installed
+.I wallpaper.*
+is removed.
 
 .TP
 .BI "module list " "[type]"
@@ -373,16 +400,22 @@ kept here \- see
 .IR $HOME/.local/state/loom/current )
 Name of the last applied theme.
 
+.TP
+.I $XDG_STATE_HOME/loom/wallpaper
+A symlink to the installed
+.IR wallpaper.<ext> ,
+beside it. The stable path everything else reads \- a
+.BR feh (1)
+line in your X startup, a generated palette's input image \- so none of
+them break when the wallpaper's format changes.
+
 .SH ENVIRONMENT
 
 .TP
 .B MENUCMD
-Menu command used for interactive theme selection, split on whitespace
-(default
+Menu command used for interactive theme and wallpaper selection, split on
+whitespace (default
 .BR dmenu ).
-Matches
-.BR wallpaper-select (1)'s
-convention.
 
 .SH EXAMPLES
 
@@ -399,6 +432,10 @@ Pick a new wallpaper and regenerate a pywal-based theme's colors:
 .B loom wallpaper -c -l 10
 
 .TP
+Use a specific image, from anywhere on disk:
+.B loom wallpaper ~/Pictures/ridge.png
+
+.TP
 List the presets available for the "style" module type:
 .B loom module list style
 
@@ -407,8 +444,8 @@ Try the "rounded" style against the current theme, without committing to it:
 .B loom module set style rounded
 
 .SH SEE ALSO
-.BR wallpaper-select (1),
-.BR wal (1)
+.BR wal (1),
+.BR feh (1)
 
 .SH AUTHOR
 Written by Dimitris Gerasimou.

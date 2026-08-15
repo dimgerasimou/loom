@@ -55,6 +55,16 @@ char **split_words(const char *s, size_t *out_n);
 int ensure_parent_dirs(const char *path);
 
 /*
+ * Fills buf with the config root (<XDG_CONFIG_HOME|~/.config>/loom) or
+ * the state directory (<XDG_STATE_HOME|~/.local/state>/loom). Both die if
+ * neither the XDG variable nor HOME is set. Shared rather than open-coded
+ * so the wallpaper and the current-theme marker can't drift into
+ * different directories.
+ */
+void config_root_path(char *buf, size_t bufsz);
+void state_dir_path(char *buf, size_t bufsz);
+
+/*
  * snprintf wrapper for building filesystem paths out of multiple
  * runtime-length fragments (config_root + "/apps/" + name, etc). Kept
  * deliberately unattributed as printf-like: GCC's -Wformat-truncation

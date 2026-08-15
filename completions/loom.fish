@@ -53,6 +53,13 @@ function __loom_themes
     end
 end
 
+function __loom_wallpapers
+	set -l dir (__loom_config_root)
+	for f in $dir/wallpapers/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff} $dir/wallpapers/*/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff}
+		test -e $f; and echo $f
+	end
+end
+
 function __loom_module_types
     set -l dir (__loom_config_root_arg)/modules
     for d in $dir/*/
@@ -82,6 +89,12 @@ complete -c loom -f -n __loom_is_first_arg -l current -d option
 complete -c loom -f -n __loom_is_first_arg -a wallpaper -d command
 complete -c loom -f -n __loom_is_first_arg -a module -d command
 complete -c loom -f -n __loom_is_first_arg -a '(__loom_themes)' -d theme
+
+# wallpaper <image>
+# Offered as full paths so completion works from any directory; the menu's
+# own labels are relative to <config>/wallpapers.
+complete -c loom -f -n '__loom_subcmd_is wallpaper' -a '(__loom_wallpapers)' -d wallpaper
+complete -c loom -r -n '__loom_subcmd_is wallpaper' -k -a '(__fish_complete_suffix .jpg .jpeg .png .webp .bmp .gif .tif .tiff)' -d image
 
 # module list|current|set
 complete -c loom -f -n '__loom_subcmd_is module; and test (count (__loom_module_args)) -eq 0' -a 'list current set' -d command

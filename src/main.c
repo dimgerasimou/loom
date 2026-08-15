@@ -16,6 +16,7 @@
 #include "kv.h"
 #include "theme.h"
 #include "utils.h"
+#include "wallpaper.h"
 
 enum { RD = 0, WR = 1 };
 enum { TO_CHILD = 0, FROM_CHILD = 1 };
@@ -27,7 +28,7 @@ usage(void)
 	    "usage: %s [theme]\n"
 	    "       %s --list\n"
 	    "       %s --current\n"
-	    "       %s [--config dir] wallpaper [menu options...]\n"
+	    "       %s [--config dir] wallpaper [image | menu options...]\n"
 	    "       %s [--config dir] module list [type]\n"
 	    "       %s [--config dir] module current [type]\n"
 	    "       %s [--config dir] module set <type> <name>\n"
@@ -36,9 +37,13 @@ usage(void)
 	    "of the themes in <config>/themes and applies it. A known theme name\n"
 	    "applies it directly, with no prompt.\n"
 	    "\n"
-	    "'wallpaper' delegates to wallpaper-select, then re-applies the\n"
-	    "current theme so any wallpaper-derived module (e.g. a pywal palette)\n"
-	    "regenerates.\n"
+	    "'wallpaper' given an image path installs that image; given nothing\n"
+	    "(or only menu options) it prompts with the wallpapers in\n"
+	    "<config>/wallpapers/<current theme>, falling back to every wallpaper\n"
+	    "under <config>/wallpapers if that theme has none of its own. Either\n"
+	    "way the image is copied to <state>/loom/wallpaper and the current\n"
+	    "theme is re-applied, so any wallpaper-derived module (e.g. a pywal\n"
+	    "palette) regenerates.\n"
 	    "\n"
 	    "'module' inspects or one-shot overrides a single module type of the\n"
 	    "currently applied theme: 'list' names module types (or, given one,\n"
@@ -50,32 +55,15 @@ usage(void)
 	    get_name());
 }
 
-static void
-config_root_path(char *buf, size_t bufsz)
-{
-	const char *xdg = getenv("XDG_CONFIG_HOME");
-	const char *home = getenv("HOME");
-
-	if (xdg && *xdg)
-		pathf(buf, bufsz, "%s/loom", xdg);
-	else if (home && *home)
-		pathf(buf, bufsz, "%s/.config/loom", home);
-	else
-		die("\"HOME\" is not set");
-}
-
+/* The current-theme marker lives beside the installed wallpaper in the
+ * state directory; see state_dir_path() in utils.c. */
 static void
 state_file_path(char *buf, size_t bufsz)
 {
-	const char *xdg = getenv("XDG_STATE_HOME");
-	const char *home = getenv("HOME");
+	char dir[TS_PATH_MAX];
 
-	if (xdg && *xdg)
-		pathf(buf, bufsz, "%s/loom/current", xdg);
-	else if (home && *home)
-		pathf(buf, bufsz, "%s/.local/state/loom/current", home);
-	else
-		die("\"HOME\" is not set");
+	state_dir_path(dir, sizeof(dir));
+	pathf(buf, bufsz, "%s/current", dir);
 }
 
 static int
@@ -389,6 +377,43 @@ run_menu(const char *list, const char *argv[])
 	return estrdup(buf);
 }
 
+/* Runs $MENUCMD (default dmenu) over a newline-separated list with the
+ * given prompt, forwarding any extra args the caller was handed straight
+ * through to it. Returns the selection, or NULL if the menu was
+ * dismissed. */
+static char *
+menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra)
+{
+	const char *menucmd_env;
+	char **menu_words;
+	size_t n_menu_words;
+	const char **argv;
+	int ai, j, argc_menu;
+	char *choice;
+
+	menucmd_env = getenv("MENUCMD");
+	menu_words = split_words(menucmd_env && *menucmd_env ? menucmd_env : "dmenu",
+	                          &n_menu_words);
+
+	argc_menu = (int)n_menu_words + 2 + n_extra;
+	argv = emalloc((size_t)(argc_menu + 1) * sizeof(*argv));
+	ai = 0;
+	for (j = 0; j < (int)n_menu_words; j++)
+		argv[ai++] = menu_words[j];
+	argv[ai++] = "-p";
+	argv[ai++] = prompt;
+	for (j = 0; j < n_extra; j++)
+		argv[ai++] = extra_args[j];
+	argv[ai] = NULL;
+
+	choice = run_menu(list, argv);
+
+	free(argv);
+	free_names(menu_words, n_menu_words);
+
+	return choice;
+}
+
 static void
 pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 {
@@ -396,11 +421,6 @@ pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 	char **names;
 	size_t n, i;
 	Buf list;
-	const char *menucmd_env;
-	char **menu_words;
-	size_t n_menu_words;
-	const char **argv;
-	int ai, j, argc_menu;
 	char *choice;
 
 	pathf(themesdir, sizeof(themesdir), "%s/themes", config_root);
@@ -415,25 +435,8 @@ pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 	}
 	buf_append(&list, "\0", 1);
 
-	menucmd_env = getenv("MENUCMD");
-	menu_words = split_words(menucmd_env && *menucmd_env ? menucmd_env : "dmenu",
-	                          &n_menu_words);
+	choice = menu_pick(list.data, "Select a theme:", extra_args, n_extra);
 
-	argc_menu = (int)n_menu_words + 2 + n_extra;
-	argv = emalloc((size_t)(argc_menu + 1) * sizeof(*argv));
-	ai = 0;
-	for (j = 0; j < (int)n_menu_words; j++)
-		argv[ai++] = menu_words[j];
-	argv[ai++] = "-p";
-	argv[ai++] = "Select a theme:";
-	for (j = 0; j < n_extra; j++)
-		argv[ai++] = extra_args[j];
-	argv[ai] = NULL;
-
-	choice = run_menu(list.data, argv);
-
-	free(argv);
-	free_names(menu_words, n_menu_words);
 	free(list.data);
 	free_names(names, n);
 
@@ -444,35 +447,79 @@ pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 	free(choice);
 }
 
+/*
+ * `loom wallpaper [image | menu options...]`.
+ *
+ * Absorbed from the old wallpaper-select script. Two differences worth
+ * knowing: the image is copied verbatim rather than run through
+ * ImageMagick to force a .jpg name (nothing downstream reads the
+ * extension - feh and pywal both sniff the content), and setting the
+ * background is left to the wallpaper app's reload command rather than
+ * being hardcoded here, so the engine still knows nothing about feh.
+ */
 static void
 cmd_wallpaper(const char *config_root, char **args, int nargs)
 {
-	pid_t pid;
-	int status;
-	char **argv;
-	int i;
 	char *current;
-
-	argv = emalloc((size_t)(nargs + 2) * sizeof(*argv));
-	argv[0] = (char *)"wallpaper-select";
-	for (i = 0; i < nargs; i++)
-		argv[i + 1] = args[i];
-	argv[nargs + 1] = NULL;
-
-	pid = fork();
-	if (pid < 0)
-		die("fork:");
-	if (pid == 0) {
-		execvp(argv[0], argv);
-		die("execvp(wallpaper-select):");
-	}
-	waitpid(pid, &status, 0);
-	free(argv);
+	char *chosen = NULL;
 
 	current = read_state();
+
+	if (nargs > 0 && args[0][0] != '-') {
+		if (nargs > 1)
+			argerr("usage: %s [--config dir] wallpaper [image | menu options...]",
+			       get_name());
+		chosen = estrdup(args[0]);
+	} else {
+		Wallpaper *list;
+		size_t n, i;
+		Buf menu;
+		char *choice;
+
+		list = wallpaper_list(config_root, current, &n);
+		if (!n)
+			die("no wallpapers found under %s/wallpapers", config_root);
+
+		buf_init(&menu);
+		for (i = 0; i < n; i++) {
+			buf_append(&menu, list[i].label, strlen(list[i].label));
+			buf_append(&menu, "\n", 1);
+		}
+		buf_append(&menu, "\0", 1);
+
+		choice = menu_pick(menu.data, "Select your wallpaper:", args, nargs);
+		free(menu.data);
+
+		if (choice) {
+			for (i = 0; i < n; i++) {
+				if (strcmp(list[i].label, choice) == 0) {
+					chosen = estrdup(list[i].path);
+					break;
+				}
+			}
+			if (!chosen)
+				warn("no wallpaper named '%s'", choice);
+			free(choice);
+		}
+
+		wallpaper_list_free(list, n);
+
+		if (!chosen) { /* dismissed, or typed something that isn't there */
+			free(current);
+			return;
+		}
+	}
+
+	wallpaper_install(chosen);
+	free(chosen);
+
+	/* Re-apply so a wallpaper-derived palette regenerates and the
+	 * wallpaper app's reload puts the new image on the root window. */
 	if (current) {
 		apply_theme(config_root, current);
 		free(current);
+	} else {
+		warn("no theme applied yet; wallpaper installed but nothing re-rendered");
 	}
 }
 

@@ -217,3 +217,31 @@ pathf(char *buf, size_t bufsz, const char *fmt, ...)
 	vsnprintf(buf, bufsz, fmt, ap);
 	va_end(ap);
 }
+
+void
+config_root_path(char *buf, size_t bufsz)
+{
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+
+	if (xdg && *xdg)
+		pathf(buf, bufsz, "%s/loom", xdg);
+	else if (home && *home)
+		pathf(buf, bufsz, "%s/.config/loom", home);
+	else
+		die("\"HOME\" is not set");
+}
+
+void
+state_dir_path(char *buf, size_t bufsz)
+{
+	const char *xdg = getenv("XDG_STATE_HOME");
+	const char *home = getenv("HOME");
+
+	if (xdg && *xdg)
+		pathf(buf, bufsz, "%s/loom", xdg);
+	else if (home && *home)
+		pathf(buf, bufsz, "%s/.local/state/loom", home);
+	else
+		die("\"HOME\" is not set");
+}

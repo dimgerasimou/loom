@@ -34,7 +34,7 @@ ZSHCOMPPREFIX  ?= $(PREFIX)/share/zsh/site-functions
 FISHCOMPPREFIX ?= $(PREFIX)/share/fish/vendor_completions.d
 
 BIN    := loom
-SRCS   := main.c theme.c app.c source.c template.c kv.c buf.c utils.c
+SRCS   := main.c theme.c app.c source.c template.c wallpaper.c kv.c buf.c utils.c
 OBJS   := $(SRCS:%.c=$(OBJDIR)/%.o)
 DEPS   := $(OBJS:.o=.d)
 
