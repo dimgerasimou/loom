@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_KV_H
-#define LOOM_KV_H
+#pragma once
 
 #include <stddef.h>
 
@@ -25,4 +24,3 @@ void        kv_set(KV *kv, const char *key, const char *val);
 /* Returns the value for key, or NULL if not present. */
 const char *kv_get(const KV *kv, const char *key);
 
-#endif /* LOOM_KV_H */

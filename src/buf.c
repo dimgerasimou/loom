@@ -7,7 +7,7 @@
 #include "buf.h"
 #include "utils.h"
 
-#define BUF_INITIAL_CAP 256
+static constexpr size_t BUF_INITIAL_CAP = 256;
 
 void
 buf_init(Buf *b)
@@ -56,7 +56,7 @@ read_file(const char *path)
 
 	if ((fd = open(path, O_RDONLY)) < 0) {
 		warn("open(%s):", path);
-		return NULL;
+		return nullptr;
 	}
 	text = slurp_fd(fd);
 	close(fd);

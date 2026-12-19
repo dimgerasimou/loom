@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_APP_H
-#define LOOM_APP_H
+#pragma once
 
 #include <stddef.h>
 
@@ -14,8 +13,10 @@ typedef struct {
 
 typedef struct {
 	char    *name;
-	int      enabled;
+	bool     enabled;
 	char    *reload;  /* shell command, run via sh -c after rendering; may be NULL */
+	char   **requires; /* commands or paths that must exist, else the app is skipped */
+	size_t   nrequires;
 	AppFile *files;
 	size_t   nfiles;
 	size_t   filecap;
@@ -40,6 +41,12 @@ App *app_parse(const char *path, const char *name);
 void app_free(App *a);
 
 /*
+ * True if every "requires =" entry exists: a word containing '/' is a
+ * path ("~/" expanded), anything else a command looked up in $PATH.
+ */
+bool app_installed(const App *a);
+
+/*
  * Renders every [file] entry against vars, without touching the
  * filesystem. Template/target/reload are all macro-substituted too, so
  * they may themselves depend on theme variables (e.g. picking a different
@@ -56,9 +63,8 @@ void app_free(App *a);
  */
 Rendered *app_render(const App *a, const KV *vars, const char *config_root);
 
-/* Writes every rendered file (atomically), then runs the reload command
- * if set. */
+/* Writes every rendered file that differs from what is on disk
+ * (atomically), then runs the reload command if anything was written. */
 void app_commit(const Rendered *r);
 void rendered_free(Rendered *r);
 
-#endif /* LOOM_APP_H */

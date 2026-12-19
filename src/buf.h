@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_BUF_H
-#define LOOM_BUF_H
+#pragma once
 
 #include <stddef.h>
 
@@ -19,6 +18,5 @@ char *slurp_fd(int fd);
 
 /* Reads path's whole contents into a newly malloc'd, NUL-terminated
  * string. Returns NULL (after warning) if path can't be opened. */
-char *read_file(const char *path);
+[[nodiscard]] char *read_file(const char *path);
 
-#endif /* LOOM_BUF_H */

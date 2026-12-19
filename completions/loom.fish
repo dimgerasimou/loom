@@ -84,6 +84,8 @@ complete -c loom -n __loom_is_first_arg -l config -d option -r
 # commands, and themes each use one label to stay visually separated
 # instead of a per-flag description.)
 complete -c loom -f -n __loom_is_first_arg -s h -l help -d option
+complete -c loom -f -n __loom_is_first_arg -s f -l force -d 'rewrite and reload every app'
+complete -c loom -f -n __loom_is_first_arg -s v -l verbose -d 'print what is written or skipped'
 complete -c loom -f -n __loom_is_first_arg -l list -d option
 complete -c loom -f -n __loom_is_first_arg -l current -d option
 complete -c loom -f -n __loom_is_first_arg -a wallpaper -d command

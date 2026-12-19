@@ -5,7 +5,7 @@ VERSION ?= 0.1.0
 CC      ?= cc
 
 CFLAGS ?= -Os
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -Wpointer-arith -Wshadow -Wstrict-prototypes \
+CFLAGS += -std=c23 -Wall -Wextra -Wpedantic -Wpointer-arith -Wshadow -Wstrict-prototypes \
 	-Wmissing-prototypes -Wold-style-definition -Wformat=2 -Wconversion -Wsign-conversion
 
 CPPFLAGS += -MMD -MP -DVERSION=\"${VERSION}\"
@@ -34,7 +34,7 @@ ZSHCOMPPREFIX  ?= $(PREFIX)/share/zsh/site-functions
 FISHCOMPPREFIX ?= $(PREFIX)/share/fish/vendor_completions.d
 
 BIN    := loom
-SRCS   := main.c theme.c app.c source.c template.c wallpaper.c kv.c buf.c utils.c
+SRCS   := main.c theme.c app.c source.c template.c color.c wallpaper.c kv.c buf.c utils.c
 OBJS   := $(SRCS:%.c=$(OBJDIR)/%.o)
 DEPS   := $(OBJS:.o=.d)
 

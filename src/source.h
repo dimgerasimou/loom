@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_SOURCE_H
-#define LOOM_SOURCE_H
+#pragma once
 
 #include "kv.h"
 
@@ -19,6 +18,5 @@
  * ends up written verbatim into a live config. Callers must treat NULL as
  * fatal for the whole apply rather than rendering a half-resolved theme.
  */
-KV *load_kv_source(const char *path);
+[[nodiscard]] KV *load_kv_source(const char *path);
 
-#endif /* LOOM_SOURCE_H */

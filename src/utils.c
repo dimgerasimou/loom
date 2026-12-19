@@ -13,7 +13,8 @@
 
 #include "utils.h"
 
-int verbose = 0;
+bool verbose = false;
+bool force = false;
 
 static const char *program_name;
 
@@ -99,7 +100,7 @@ ecalloc(const size_t nmemb, const size_t size)
 {
 	void *p;
 
-	if ((p = calloc(nmemb, size)) == NULL)
+	if ((p = calloc(nmemb, size)) == nullptr)
 		die("calloc:");
 	return p;
 }
@@ -109,7 +110,7 @@ emalloc(const size_t size)
 {
 	void *p;
 
-	if ((p = malloc(size)) == NULL)
+	if ((p = malloc(size)) == nullptr)
 		die("malloc:");
 	return p;
 }
@@ -119,7 +120,7 @@ erealloc(void *ptr, size_t size)
 {
 	void *p;
 
-	if ((p = realloc(ptr, size)) == NULL)
+	if ((p = realloc(ptr, size)) == nullptr)
 		die("realloc:");
 	return p;
 }
@@ -129,7 +130,7 @@ estrdup(const char *s)
 {
 	char *p;
 
-	if ((p = strdup(s)) == NULL)
+	if ((p = strdup(s)) == nullptr)
 		die("strdup:");
 	return p;
 }
@@ -155,12 +156,12 @@ char **
 split_words(const char *s, size_t *out_n)
 {
 	char *copy, *tok, *saveptr;
-	char **words = NULL;
+	char **words = nullptr;
 	size_t n = 0, cap = 0;
 
 	copy = estrdup(s);
 	for (tok = strtok_r(copy, " \t", &saveptr); tok;
-	     tok = strtok_r(NULL, " \t", &saveptr)) {
+	     tok = strtok_r(nullptr, " \t", &saveptr)) {
 		if (n == cap) {
 			cap = cap ? cap * 2 : 4;
 			words = erealloc(words, cap * sizeof(*words));

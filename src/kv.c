@@ -6,7 +6,7 @@
 #include "kv.h"
 #include "utils.h"
 
-#define KV_INITIAL_CAP 16
+static constexpr size_t KV_INITIAL_CAP = 16;
 
 static void
 kv_grow(KV *kv)
@@ -73,5 +73,5 @@ kv_get(const KV *kv, const char *key)
 		if (strcmp(kv->items[i].key, key) == 0)
 			return kv->items[i].val;
 
-	return NULL;
+	return nullptr;
 }

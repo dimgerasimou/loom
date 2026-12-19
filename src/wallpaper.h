@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_WALLPAPER_H
-#define LOOM_WALLPAPER_H
+#pragma once
 
 #include <stddef.h>
 
@@ -52,4 +51,3 @@ void wallpaper_install(const char *src);
 /* Fills buf with "<state>/wallpaper" - the stable path installed above. */
 void wallpaper_path(char *buf, size_t bufsz);
 
-#endif /* LOOM_WALLPAPER_H */

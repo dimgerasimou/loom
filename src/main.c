@@ -25,7 +25,7 @@ static void
 usage(void)
 {
 	printf(
-	    "usage: %s [theme]\n"
+	    "usage: %s [-f] [-v] [--config dir] [theme]\n"
 	    "       %s --list\n"
 	    "       %s --current\n"
 	    "       %s [--config dir] wallpaper [image | menu options...]\n"
@@ -33,7 +33,10 @@ usage(void)
 	    "       %s [--config dir] module current [type]\n"
 	    "       %s [--config dir] module set <type> <name>\n"
 	    "\n"
-	    "With no arguments, prompts (via $MENUCMD, default dmenu) to pick one\n"
+	    "-f, --force    write every file and run every reload, even if unchanged\n"
+	    "-v, --verbose  print what is written, skipped or unchanged\n"
+	    "\n"
+	    "With no arguments, prompts (via $MENUCMD, default menu) to pick one\n"
 	    "of the themes in <config>/themes and applies it. A known theme name\n"
 	    "applies it directly, with no prompt.\n"
 	    "\n"
@@ -79,13 +82,13 @@ list_conf_basenames(const char *dir, size_t *out_n)
 {
 	DIR *d;
 	struct dirent *de;
-	char **names = NULL;
+	char **names = nullptr;
 	size_t n = 0, cap = 0;
 
 	d = opendir(dir);
 	if (!d) {
 		*out_n = 0;
-		return NULL;
+		return nullptr;
 	}
 
 	while ((de = readdir(d))) {
@@ -110,7 +113,7 @@ list_conf_basenames(const char *dir, size_t *out_n)
 	return names;
 }
 
-static int
+static bool
 is_dir_path(const char *path)
 {
 	struct stat st;
@@ -126,13 +129,13 @@ list_subdirs(const char *dir, size_t *out_n)
 {
 	DIR *d;
 	struct dirent *de;
-	char **names = NULL;
+	char **names = nullptr;
 	size_t n = 0, cap = 0;
 
 	d = opendir(dir);
 	if (!d) {
 		*out_n = 0;
-		return NULL;
+		return nullptr;
 	}
 
 	while ((de = readdir(d))) {
@@ -199,11 +202,11 @@ read_state(void)
 	state_file_path(path, sizeof(path));
 	fp = fopen(path, "r");
 	if (!fp)
-		return NULL;
+		return nullptr;
 
 	if (!fgets(line, sizeof(line), fp)) {
 		fclose(fp);
-		return NULL;
+		return nullptr;
 	}
 	fclose(fp);
 
@@ -212,7 +215,7 @@ read_state(void)
 		line[--len] = '\0';
 
 	if (!len)
-		return NULL;
+		return nullptr;
 
 	return estrdup(line);
 }
@@ -232,10 +235,10 @@ static void
 render_theme(const char *config_root, Theme *t)
 {
 	char appsdir[TS_PATH_MAX];
-	char **appnames;
-	char **allowed;
+	char **appnames, **names;
+	App **apps;
 	Rendered **rendered;
-	size_t napps, nallowed = 0, nrendered = 0, i;
+	size_t napps, nused = 0, nrendered = 0, i;
 
 	pathf(appsdir, sizeof(appsdir), "%s/apps", config_root);
 	appnames = list_conf_basenames(appsdir, &napps);
@@ -245,34 +248,40 @@ render_theme(const char *config_root, Theme *t)
 		return;
 	}
 
-	allowed = emalloc(napps * sizeof(*allowed));
-	for (i = 0; i < napps; i++)
-		if (theme_allows_app(t, appnames[i]))
-			allowed[nallowed++] = appnames[i];
+	apps = emalloc(napps * sizeof(*apps));
+	names = emalloc(napps * sizeof(*names));
+	for (i = 0; i < napps; i++) {
+		char apppath[TS_PATH_MAX];
+		App *a;
+
+		if (!theme_allows_app(t, appnames[i]))
+			continue;
+
+		pathf(apppath, sizeof(apppath), "%s/%s.conf", appsdir, appnames[i]);
+		if (!(a = app_parse(apppath, appnames[i]))) {
+			warn("could not parse app '%s'", appnames[i]);
+			continue;
+		}
+		if (!a->enabled || !app_installed(a)) {
+			app_free(a);
+			continue;
+		}
+
+		apps[nused] = a;
+		names[nused++] = appnames[i];
+	}
 
 	/* Loads (and caches) every module layer these apps could ask for,
 	 * running each generated source exactly once. Dies here if any of
 	 * them fails, before anything downstream has been touched. */
-	theme_preload(t, allowed, nallowed);
+	theme_preload(t, names, nused);
 
 	rendered = emalloc(napps * sizeof(*rendered));
-	for (i = 0; i < nallowed; i++) {
-		char apppath[TS_PATH_MAX];
-		App *a;
-		KV *vars;
-		Rendered *r;
+	for (i = 0; i < nused; i++) {
+		KV *vars = theme_vars_for_app(t, names[i]);
+		Rendered *r = app_render(apps[i], vars, config_root);
 
-		pathf(apppath, sizeof(apppath), "%s/%s.conf", appsdir, allowed[i]);
-		a = app_parse(apppath, allowed[i]);
-		if (!a) {
-			warn("could not parse app '%s'", allowed[i]);
-			continue;
-		}
-		vars = theme_vars_for_app(t, allowed[i]);
-		r = app_render(a, vars, config_root);
 		kv_free(vars);
-		app_free(a);
-
 		if (r)
 			rendered[nrendered++] = r;
 	}
@@ -284,8 +293,11 @@ render_theme(const char *config_root, Theme *t)
 		rendered_free(rendered[i]);
 	}
 
+	for (i = 0; i < nused; i++)
+		app_free(apps[i]);
+	free(apps);
 	free(rendered);
-	free(allowed);
+	free(names);
 	free_names(appnames, napps);
 }
 
@@ -307,7 +319,7 @@ apply_theme(const char *config_root, const char *name)
 
 /* Writes list to the menu command's stdin and returns its trimmed
  * response, or NULL if empty/cancelled. Mirrors the pipe/fork/execvp
- * pattern used by every other dmenu-driven tool in this ecosystem. */
+ * pattern used by every other menu-driven tool in this ecosystem. */
 static char *
 run_menu(const char *list, const char *argv[])
 {
@@ -365,19 +377,19 @@ run_menu(const char *list, const char *argv[])
 	waitpid(pid, &status, 0);
 
 	if (n <= 0)
-		return NULL;
+		return nullptr;
 
 	buf[n] = '\0';
 	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
 		buf[--n] = '\0';
 
 	if (!buf[0])
-		return NULL;
+		return nullptr;
 
 	return estrdup(buf);
 }
 
-/* Runs $MENUCMD (default dmenu) over a newline-separated list with the
+/* Runs $MENUCMD (default menu) over a newline-separated list with the
  * given prompt, forwarding any extra args the caller was handed straight
  * through to it. Returns the selection, or NULL if the menu was
  * dismissed. */
@@ -392,7 +404,7 @@ menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra)
 	char *choice;
 
 	menucmd_env = getenv("MENUCMD");
-	menu_words = split_words(menucmd_env && *menucmd_env ? menucmd_env : "dmenu",
+	menu_words = split_words(menucmd_env && *menucmd_env ? menucmd_env : "menu",
 	                          &n_menu_words);
 
 	argc_menu = (int)n_menu_words + 2 + n_extra;
@@ -404,7 +416,7 @@ menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra)
 	argv[ai++] = prompt;
 	for (j = 0; j < n_extra; j++)
 		argv[ai++] = extra_args[j];
-	argv[ai] = NULL;
+	argv[ai] = nullptr;
 
 	choice = run_menu(list, argv);
 
@@ -461,7 +473,7 @@ static void
 cmd_wallpaper(const char *config_root, char **args, int nargs)
 {
 	char *current;
-	char *chosen = NULL;
+	char *chosen = nullptr;
 
 	current = read_state();
 
@@ -572,12 +584,12 @@ cmd_module_current(const char *config_root, char **args, int nargs)
 		die("current theme '%s' no longer exists", current);
 
 	if (nargs > 0) {
-		int found = 0;
+		bool found = false;
 
 		for (i = 0; i < t->nmodules; i++) {
 			if (strcmp(t->modules[i].type, args[0]) == 0) {
 				printf("%s\n", t->modules[i].name);
-				found = 1;
+				found = true;
 				break;
 			}
 		}
@@ -645,15 +657,20 @@ main(int argc, char *argv[])
 
 	set_name(argv[0]);
 
-	if (argc > ai + 1 && strcmp(argv[ai], "--config") == 0) {
-		pathf(config_root, sizeof(config_root), "%s", argv[ai + 1]);
-		ai += 2;
-	} else {
-		config_root_path(config_root, sizeof(config_root));
+	config_root_path(config_root, sizeof(config_root));
+	for (; ai < argc; ai++) {
+		if (strcmp(argv[ai], "--config") == 0 && ai + 1 < argc)
+			pathf(config_root, sizeof(config_root), "%s", argv[++ai]);
+		else if (strcmp(argv[ai], "-f") == 0 || strcmp(argv[ai], "--force") == 0)
+			force = true;
+		else if (strcmp(argv[ai], "-v") == 0 || strcmp(argv[ai], "--verbose") == 0)
+			verbose = true;
+		else
+			break;
 	}
 
 	if (ai >= argc) {
-		pick_and_apply(config_root, NULL, 0);
+		pick_and_apply(config_root, nullptr, 0);
 		return 0;
 	}
 

@@ -76,7 +76,7 @@ _loom()
 	fi
 
 	if ((cword == start)); then
-		COMPREPLY=($(compgen -W "-h --help --list --current --config wallpaper module $(_loom_themes "$config_root")" -- "$cur"))
+		COMPREPLY=($(compgen -W "-h --help -f --force -v --verbose --list --current --config wallpaper module $(_loom_themes "$config_root")" -- "$cur"))
 		return
 	fi
 

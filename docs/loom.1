@@ -1,8 +1,12 @@
-.TH LOOM 1 "August 2026" "loom VERSION" "General Commands Manual"
+.TH LOOM 1 "December 2026" "loom VERSION" "General Commands Manual"
 .SH NAME
 loom \- portable, config-driven theme switcher
 .SH SYNOPSIS
 .B loom
+.RB [ \-f ]
+.RB [ \-v ]
+.RB [ \-\-config
+.IR dir ]
 .RI [ theme ]
 .br
 .B loom
@@ -43,10 +47,9 @@ independently configured applications. It has no built-in knowledge of any
 specific application, color scheme, or reload mechanism \- everything is
 read from plain text files, so the whole setup is portable across machines
 and editable without recompiling or touching this program's own source.
-Its config directory holds the engine's own modules/themes/apps; each
-app's actual template is recommended to live next to the real file it
-becomes, not under the config directory (see
-.BR "THE CO-LOCATION CONVENTION" ).
+Its config directory holds the modules, themes, apps and their templates
+(see
+.BR "WHERE TEMPLATES LIVE" ).
 
 .PP
 A
@@ -81,6 +84,15 @@ with no special-casing anywhere in the engine.
 Apply the named theme directly, no prompt. If the name doesn't match a
 configured theme, it (and anything after it) is instead passed through as
 extra arguments to the menu command used for interactive selection.
+
+.TP
+.BR \-f ", " \-\-force
+Write every rendered file and run every reload command, even for apps
+whose files are already up to date.
+
+.TP
+.BR \-v ", " \-\-verbose
+Print each file written or left unchanged, and each app skipped.
 
 .TP
 .B \-\-list
@@ -281,10 +293,24 @@ or
 .BR yes ).
 A disabled app is entirely skipped.
 .TP
+.B requires
+Space-separated commands or paths the app needs. A word containing
+.B /
+is a path
+.RB ( ~/
+expanded) that must exist; anything else is a command looked up in
+.BR $PATH .
+If any is missing the app is skipped, so a config directory can list apps
+that are not installed on every machine. May be omitted.
+.TP
 .B reload
 A shell command, run via
 .B sh \-c
-after every file below has been rendered. May be omitted.
+after the files below have been written. It only runs when at least one
+of them changed (or with
+.BR \-f ),
+so re-applying the current theme leaves running apps alone. May be
+omitted.
 .TP
 .B [file]
 Starts a file entry. Repeatable. Each has:
@@ -300,7 +326,8 @@ otherwise a leading
 is an absolute path; otherwise it's relative to the config directory.
 .TP
 .B target
-Path the rendered file is written to (atomically).
+Path the rendered file is written to (atomically), unless it already
+holds exactly the rendered content.
 .B ~/
 is expanded to
 .BR $HOME .
@@ -314,57 +341,51 @@ on a theme variable (see
 picking a different backing file per style without any conditional logic
 in the engine.
 
-.SH THE CO-LOCATION CONVENTION
-The engine doesn't care where a template lives \- config-directory-relative
-and absolute paths both work \- but the recommended convention is
-to put every template
-.B next to the real file it becomes,
-using a
-.B ~/
-path and a
-.B .template
-suffix:
+.SH WHERE TEMPLATES LIVE
+The recommended layout keeps every template under the config directory,
+and has loom write only a small colours file per app, which the app's own
+config pulls in with its include mechanism:
 .RS
 .PP
-.I ~/.config/dunst/dunstrc.template
-.RB "\ \(-> " target " " ~/.config/dunst/dunstrc
+.I templates/waybar/colors.css
+.RB "\ \(-> " target " " ~/.config/waybar/colors.css
+.br
+.I templates/kitty/theme.conf
+.RB "\ \(-> " target " " ~/.config/kitty/theme.conf
 .RE
 .PP
-This is deliberate: apps change, config file formats change, and none of
-that should ever require touching this program's source or its own config
-directory. With co-located templates, adding, updating, or retiring a
-themed file is entirely local to
-.I that app's own config directory
-\- open
-.IR ~/.config/dunst/ ,
-see both the template and the generated file sitting right next to each
-other, edit the former. Nothing under
-.I ~/.config/loom/
-needs to change, and nothing in this program's own repository is involved
-at all once the config directory and the app's template exist.
+The app's real config stays hand-written and holds no macros, only a line
+such as
+.B @import url("colors.css");
+or
+.BR "include theme.conf" .
+The whole theme lives in one directory, and the generated files are
+plain output that can be ignored by version control.
 
 .PP
-When one target needs a different template per module preset (picom's
-rounded-vs-square corner config, for instance), embed the macro in the
-.I filename
-itself rather than the directory \- still co-located, still just two files
-sitting next to their one shared target:
+A template can also sit next to the file it becomes, as
+.I ~/.config/dunst/dunstrc.template
+with target
+.IR ~/.config/dunst/dunstrc ,
+for an app that has no include mechanism.
+
+.PP
+When one target needs a different template per module preset, put the
+macro in the template's file name:
 .RS
 .PP
-.I ~/.config/picom/include/global-appearance.conf.@STYLE@.template
-.RB "\ \(-> " target " " ~/.config/picom/include/global-appearance.conf
+.I templates/picom/corners.@STYLE@.conf
+.RB "\ \(-> " target " " ~/.config/picom/corners.conf
 .RE
 .PP
 resolves to
-.I global-appearance.conf.fancy.template
+.I corners.rounded.conf
 or
-.I global-appearance.conf.plain.template
+.I corners.square.conf
 depending on the active theme's
 .B STYLE
 variable (a convention, not special-cased by the engine \- every style
-preset is expected to set one \- see
-.B Modules
-above).
+preset is expected to set one).
 
 .SH MACROS
 Template, target, and reload strings, and module/override values
@@ -381,18 +402,84 @@ is left untouched, so incidental
 characters elsewhere in a config file are never a hazard. A macro name
 never crosses a newline.
 
+.SS Colour filters
+A macro may pass its value through filters:
+.BR @NAME|filter|filter...@ .
+The value must be a colour written as
+.IR #rrggbb ,
+.IR #rrggbbaa ,
+.I rrggbb
+or
+.IR rrggbbaa .
+Any other value, or an unknown filter, stops the apply before anything is
+written. Adjustments come first, in order:
+.RS
+.TP
+.BI alpha: a
+Set the opacity to
+.I a
+(0 to 1).
+.TP
+.BI darken: f ", lighten:" f
+Mix
+.I f
+(0 to 1) of black or white into the colour.
+.TP
+.BI mix: NAME : f
+Mix
+.I f
+of the colour in variable
+.I NAME
+into the colour.
+.RE
+.PP
+A format, if given, must be last. Each takes an optional
+.BI : a
+that sets the opacity first, e.g.
+.BR @BG|rgba:0.85@ .
+.RS
+.TP
+.B hex
+.I #1e1e2e
+.TP
+.B hexa
+.I #1e1e2eff
+.TP
+.B raw
+.I 1e1e2e
+.TP
+.B rawa
+.I 1e1e2eff
+.TP
+.B argb
+.I 0xFF1E1E2E
+.TP
+.B rgb
+.I 30,30,46
+.TP
+.B rgba
+.I rgba(30, 30, 46, 1)
+.RE
+.PP
+Without a format the result is
+.BR hex ,
+or
+.B hexa
+when the colour is not fully opaque. Filters work in module values too, so
+a palette can define
+.B SURFACE = @BG|lighten:0.1@
+once for every app.
+
 .SH FILES
 
 .TP
 .I $XDG_CONFIG_HOME/loom/
 (or
 .IR $HOME/.config/loom/ )
-Config directory: modules, themes, apps, and any helper scripts an app's
+Config directory: modules, themes, apps, templates, and any helper scripts
+an app's
 .B reload
-references. Templates are deliberately
-.B not
-kept here \- see
-.BR "THE CO-LOCATION CONVENTION" .
+references.
 
 .TP
 .I $XDG_STATE_HOME/loom/current
@@ -415,7 +502,7 @@ them break when the wallpaper's format changes.
 .B MENUCMD
 Menu command used for interactive theme and wallpaper selection, split on
 whitespace (default
-.BR dmenu ).
+.BR menu ).
 
 .SH EXAMPLES
 
@@ -424,8 +511,8 @@ Apply a theme directly:
 .B loom catppuccin
 
 .TP
-Pick interactively via a vertical dmenu:
-.B loom -l 10
+Re-apply the current theme and reload every app, changed or not:
+.B loom \-f $(loom \-\-current)
 
 .TP
 Pick a new wallpaper and regenerate a pywal-based theme's colors:

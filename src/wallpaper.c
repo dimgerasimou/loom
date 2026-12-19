@@ -15,10 +15,10 @@
 #include "utils.h"
 #include "wallpaper.h"
 
-#define COPY_BUFSZ 65536
+static constexpr size_t COPY_BUFSZ = 65536;
 
 static const char *const image_exts[] = {
-	".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", NULL
+	".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", nullptr
 };
 
 static const char *
@@ -26,23 +26,23 @@ name_ext(const char *name)
 {
 	const char *dot = strrchr(name, '.');
 
-	return (dot && dot[1]) ? dot : NULL;
+	return (dot && dot[1]) ? dot : nullptr;
 }
 
-static int
+static bool
 is_image_name(const char *name)
 {
 	const char *ext = name_ext(name);
 	size_t i;
 
 	if (!ext)
-		return 0;
+		return false;
 
 	for (i = 0; image_exts[i]; i++)
 		if (strcasecmp(ext, image_exts[i]) == 0)
-			return 1;
+			return true;
 
-	return 0;
+	return false;
 }
 
 static int
@@ -115,7 +115,7 @@ Wallpaper *
 wallpaper_list(const char *config_root, const char *theme, size_t *out_n)
 {
 	char dir[TS_PATH_MAX];
-	Wallpaper *list = NULL;
+	Wallpaper *list = nullptr;
 	size_t n = 0, cap = 0;
 
 	pathf(dir, sizeof(dir), "%s/wallpapers", config_root);
@@ -124,11 +124,11 @@ wallpaper_list(const char *config_root, const char *theme, size_t *out_n)
 		char themedir[TS_PATH_MAX];
 
 		pathf(themedir, sizeof(themedir), "%s/%s", dir, theme);
-		collect_dir(themedir, NULL, 0, &list, &n, &cap);
+		collect_dir(themedir, nullptr, 0, &list, &n, &cap);
 	}
 
 	if (!n)
-		collect_dir(dir, NULL, 1, &list, &n, &cap);
+		collect_dir(dir, nullptr, 1, &list, &n, &cap);
 
 	if (n)
 		qsort(list, n, sizeof(*list), cmp_wallpaper);
@@ -298,7 +298,7 @@ wallpaper_install(const char *src)
 			die("could not copy %s into %s", src, statedir);
 		}
 
-		clear_previous(statedir, NULL);
+		clear_previous(statedir, nullptr);
 
 		if (rename(tmp, dest) != 0) {
 			unlink(tmp);

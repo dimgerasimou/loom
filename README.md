@@ -17,26 +17,25 @@ the examples in this README are the starting point for writing your own.
 ## How it fits together
 
 ```
-~/.config/loom/       the engine's own config
+~/.config/loom/
 ├── modules/<type>/<name>/       one variable-set source per app, plus an optional shared one
-│   ├── common                  KEY = value lines, or an executable that prints them - seen by every app
-│   └── <app>                   same mechanism, only merged in when rendering that one app
+│   ├── common                   KEY = value lines, or an executable that prints them - seen by every app
+│   └── <app>                    same mechanism, only merged in when rendering that one app
 ├── themes/<name>.conf           module selections (any key matching a modules/<type> dir), apps=, then literal overrides
-├── apps/<name>.conf             enabled=, reload=, one or more [file] blocks
+├── apps/<name>.conf             enabled=, requires=, reload=, one or more [file] blocks
+├── templates/<app>/...          the templates, with @NAME@ macros
 └── scripts/...                  helper scripts a reload= line can call
 
-~/.config/dunst/                 an actually-themed app's own directory
-├── dunstrc                      real, live config dunst reads
-└── dunstrc.template              <- you edit this one; @NAME@ macros
+~/.config/waybar/                an actually-themed app's own directory
+├── style.css                    hand-written, starts with @import url("colors.css");
+└── colors.css                   written by loom, never edited by hand
 ```
 
-**Templates are not kept under `~/.config/loom`.** They live
-right next to the real file they become, e.g. `~/.config/dunst/
-dunstrc.template` beside `~/.config/dunst/dunstrc` - see **The
-co-location convention** below. This is the part that matters for
-future-proofing: apps get added, removed, or restructured over time, and
-none of that should ever touch this program's source or its own config
-directory.
+**loom only writes small colours files.** Each themed app's real config
+stays hand-written and pulls the generated file in with its own include
+mechanism (`@import`, `include`, `source`, `require`...). The whole theme
+lives in `~/.config/loom`, and the generated files are plain output that
+version control can ignore - see **Where templates live** below.
 
 **Modules** are the composable axes of a theme - color, layout, bar
 appearance, wallpaper choice, or anything else you want to be able to
@@ -75,7 +74,7 @@ wants; a type it doesn't mention just contributes no variables.
 A value in any of these files (module or theme override) can itself use
 `@NAME@` to reference a variable already set - by an earlier line in the
 same file, or by a module merged earlier - the same macro syntax
-templates use (see **The co-location convention** below). So a palette
+templates use (see **Where templates live** below). So a palette
 can define one color in terms of another already above it, and a later
 module (a style, say) can build on a color an earlier one (the palette)
 set:
@@ -156,65 +155,117 @@ GAPPX     = 0        # optional: wins over every module
 ```
 
 **An app** declares what to render and how to reload it,
-`~/.config/loom/apps/dunst.conf`:
+`~/.config/loom/apps/waybar.conf`:
 
 ```
-enabled = yes
-reload  = systemctl --user restart dunst.service
+enabled  = yes
+requires = waybar
+reload   = pkill -USR2 waybar
 
 [file]
-template = ~/.config/dunst/dunstrc.template
-target   = ~/.config/dunst/dunstrc
+template = templates/waybar/colors.css
+target   = ~/.config/waybar/colors.css
 ```
 
+`requires` lists commands (looked up in `$PATH`) or paths (anything with
+a `/`) the app needs; if one is missing the app is skipped, so the same
+config directory works on a machine without waybar. A file whose content
+hasn't changed is not rewritten, and `reload` only runs when at least one
+of the app's files changed, so re-applying the current theme leaves
+running apps alone (`loom -f` forces both).
+
 `template`, `target`, and `reload` are all macro-substituted before use -
-that's what lets a template *path* depend on a theme variable (see **The
-co-location convention**), and `reload` is handed to `sh -c` verbatim, so
+that's what lets a template *path* depend on a theme variable (see
+**Where templates live**), and `reload` is handed to `sh -c` verbatim, so
 anything more involved than a one-liner (e.g. "only restart if running,
 wait for the old process to actually die") is just a plain script
 referenced from there - never logic in the binary.
 
 Full file-format reference: `man loom` (or `docs/loom.1`).
 
-## The co-location convention
+## Where templates live
 
-Put every template next to the real file it becomes, named `<realname>.template`:
-
-```
-~/.config/dunst/dunstrc.template  ->  target ~/.config/dunst/dunstrc
-```
-
-With the app above configured, `~/.config/dunst/dunstrc.template` might read:
+A relative `template =` path is resolved against `~/.config/loom`, so the
+recommended layout keeps every template there and has loom write one
+small colours file per app:
 
 ```
-frame_color = "@BACKGROUND@"
-font        = "monospace @ACCENT@"
+~/.config/loom/templates/waybar/colors.css  ->  ~/.config/waybar/colors.css
+~/.config/loom/templates/kitty/theme.conf   ->  ~/.config/kitty/theme.conf
+~/.config/loom/templates/hypr/colors.lua    ->  ~/.config/hypr/lua/colors.lua
 ```
 
-Open `~/.config/dunst/`, see both files sitting right there, edit the
-template. Nothing under `~/.config/loom/` needs to change, and
-this repo isn't involved at all past building the binary.
-
-When one target needs a different template per style or palette (e.g. a
-compositor's rounded-vs-square corner config), embed the macro in the
-*filename*, still co-located, still just two files sitting next to their
-one shared target:
+with `~/.config/loom/templates/waybar/colors.css` reading:
 
 ```
-~/.config/picom/include/global-appearance.conf.@STYLE@.template
-  -> target ~/.config/picom/include/global-appearance.conf
+@define-color base   @BG@;
+@define-color accent @ACCENT@;
 ```
 
-resolves to `global-appearance.conf.rounded.template` or
-`global-appearance.conf.square.template` depending on the active theme's
-`STYLE` variable (set that in every style's `common` file for this to
-work - see the `rounded` example above).
+The app's own config only gains its include line and never contains a
+macro. An app with no include mechanism can still have a template next to
+its real file (`template = ~/.config/dunst/dunstrc.template`).
+
+When one target needs a different template per style or palette, embed
+the macro in the template's *file name*:
+
+```
+templates/picom/corners.@STYLE@.conf  ->  ~/.config/picom/corners.conf
+```
+
+resolves to `corners.rounded.conf` or `corners.square.conf` depending on
+the active theme's `STYLE` variable (set that in every style's `common`
+file for this to work - see the `rounded` example above).
+
+## Colour filters
+
+Apps disagree on how to write a colour, so a macro can pass its value
+through filters: `@NAME|filter|filter...@`. The value must be a colour
+written as `#rrggbb`, `#rrggbbaa`, `rrggbb` or `rrggbbaa`.
+
+Adjustments, applied in order:
+
+| filter         | does                                          |
+|----------------|-----------------------------------------------|
+| `alpha:A`      | sets the opacity to A (0 to 1)                |
+| `darken:F`     | mixes F (0 to 1) of black in                  |
+| `lighten:F`    | mixes F of white in                           |
+| `mix:NAME:F`   | mixes F of the colour in variable NAME in     |
+
+Formats, which must come last (`#1e1e2e` shown):
+
+| filter | gives                   | used by               |
+|--------|-------------------------|-----------------------|
+| `hex`  | `#1e1e2e`               | CSS, kitty, zathura   |
+| `hexa` | `#1e1e2eff`             |                       |
+| `raw`  | `1e1e2e`                | Hyprland `rgb(...)`   |
+| `rawa` | `1e1e2eff`              | fuzzel, `rgba(...)`   |
+| `argb` | `0xFF1E1E2E`            | hyprtoolkit           |
+| `rgb`  | `30,30,46`              | Qt colour schemes     |
+| `rgba` | `rgba(30, 30, 46, 1)`   | CSS                   |
+
+A format takes an optional opacity, so `@BG|rgba:0.85@` and
+`@BG|alpha:0.85|rgba@` are the same. Without a format the result is `hex`,
+or `hexa` when the colour isn't fully opaque. Filters work in module
+values too:
+
+```
+# modules/palette/mocha/common
+BG      = #1e1e2e
+ACCENT  = #89b4fa
+SURFACE = @BG|mix:ACCENT:0.1@
+```
+
+A value that isn't a colour, or an unknown filter, stops the apply before
+anything is written.
 
 ## Usage
 
 ```
-loom                            # dmenu-pick a theme and apply it
+loom                            # pick a theme from a menu and apply it
 loom <name>                     # apply a theme directly, no prompt
+loom -f <name>                  # same, rewriting and reloading every app
+loom -v <name>                  # same, printing what was written or skipped
 loom --list                     # list configured theme names
 loom --current                  # print the currently active theme
 loom --config <dir>             # use a different config directory
@@ -229,12 +280,12 @@ loom module set <type> <name>   # one-shot: re-apply the current theme
                                    # persisted, next apply reverts
 ```
 
-Set `MENUCMD` to use a menu other than dmenu, matching `wallpaper-select`'s
-convention (e.g. `MENUCMD="rofi -dmenu" loom`).
+The menu is `menu` by default, called as `menu -p PROMPT`; set `MENUCMD`
+to use another (e.g. `MENUCMD="fuzzel --dmenu" loom`).
 
-`loom wallpaper` is a thin wrapper around `wallpaper-select` (from
-the `binaries` repo) - it doesn't duplicate wallpaper picking/conversion,
-it just re-applies the current theme afterwards.
+`loom wallpaper` copies the chosen image to
+`~/.local/state/loom/wallpaper` and re-applies the current theme, so a
+wallpaper-derived palette regenerates and an app's reload can set it.
 
 ## Setting up a theme from scratch
 
@@ -245,12 +296,13 @@ Nothing ships pre-configured, so a first setup looks like:
 2. Add a `common` file under each (`modules/palette/<name>/common`,
    `modules/style/<name>/common`) - see the `nord` and `rounded` examples above.
 3. Add a theme that combines them (`themes/<name>.conf`).
-4. For each app you want themed: write `<realfile>.template` next to its
-   real config, with `@NAME@` placeholders for whatever module
-   variables you used, then add `apps/<app>.conf` pointing `template =`
-   and `target =` at the two files, plus a `reload =` command. If that app
-   needs values no other app should see, add `modules/<type>/<name>/<app>`
-   for the relevant module - optional, per module, per app.
+4. For each app you want themed: write `templates/<app>/<file>` with
+   `@NAME@` placeholders for whatever module variables you used, add the
+   include line to the app's own config, then add `apps/<app>.conf`
+   pointing `template =` and `target =` at the two files, plus a
+   `reload =` command. If that app needs values no other app should see,
+   add `modules/<type>/<name>/<app>` for the relevant module - optional,
+   per module, per app.
 5. Run `loom <name>` to render every configured app's
    template(s) and reload it.
 
@@ -263,9 +315,8 @@ app's variable set. See `man loom` for the full key reference.
 
 ## Dependencies
 
-- `dmenu` (or a compatible menu via `MENUCMD`)
-- `wallpaper-select`, for the `wallpaper` subcommand - only needed if you
-  write a wallpaper-derived palette script
+- a menu taking `-p PROMPT` and a list on stdin (`menu` by default, or
+  anything via `MENUCMD`)
 - [`python-pywal`](https://archlinux.org/packages/extra/any/python-pywal/)
   (provides `wal`), only needed if you write a pywal-backed palette script
   like the one above - the engine itself has no pywal dependency at all
@@ -288,18 +339,11 @@ config under `~/.config/loom` (and any app templates) is untouched.
 make debug   # AddressSanitizer/UBSan build, for development
 ```
 
-## Keybinding Example (dwm)
+## Keybinding
 
-```c
-static const char *themeselect[]     = { "loom", NULL };
-static const char *themewallpaper[]  = { "loom", "wallpaper", "-c", "-l", "10", NULL };
-
-static Key keys[] = {
-    /* ... */
-    { MODKEY,             XK_t,     spawn, {.v = themeselect} },
-    { MODKEY|ShiftMask,   XK_w,     spawn, {.v = themewallpaper} },
-};
-```
+Bind `loom` (theme picker) and `loom wallpaper` (wallpaper picker) to keys
+in your compositor, e.g. with Hyprland's Lua config, a bind whose
+dispatcher is `hl.dsp.exec_cmd("loom")`.
 
 ## License
 

@@ -47,7 +47,7 @@ static KV *
 module_source(ModuleRef *m, const char *file)
 {
 	char path[TS_PATH_MAX];
-	KV *kv = NULL;
+	KV *kv = nullptr;
 	size_t i;
 
 	for (i = 0; i < m->ncache; i++)
@@ -84,7 +84,7 @@ module_cache_clear(ModuleRef *m)
 		kv_free(m->cache[i].kv);
 	}
 	free(m->cache);
-	m->cache = NULL;
+	m->cache = nullptr;
 	m->ncache = 0;
 	m->cachecap = 0;
 }
@@ -100,7 +100,7 @@ merge_layer(KV *dst, ModuleRef *m, const char *file)
 		merge_expanded(dst, kv);
 }
 
-static int
+static bool
 is_dir(const char *path)
 {
 	struct stat st;
@@ -133,7 +133,7 @@ find_module(Theme *t, const char *type)
 		if (strcmp(t->modules[i].type, type) == 0)
 			return &t->modules[i];
 
-	return NULL;
+	return nullptr;
 }
 
 static void
@@ -158,7 +158,7 @@ set_module(Theme *t, const char *type, const char *name, char *dir)
 	m->type = estrdup(type);
 	m->name = estrdup(name);
 	m->dir = dir;
-	m->cache = NULL;
+	m->cache = nullptr;
 	m->ncache = 0;
 	m->cachecap = 0;
 }
@@ -173,7 +173,7 @@ theme_resolve(const char *config_root, const char *name)
 
 	pathf(path, sizeof(path), "%s/themes/%s.conf", config_root, name);
 	if (access(path, F_OK) != 0)
-		return NULL;
+		return nullptr;
 
 	text = read_file(path);
 	if (!text)
@@ -184,7 +184,7 @@ theme_resolve(const char *config_root, const char *name)
 
 	copy = estrdup(text);
 	for (line = strtok_r(copy, "\n", &saveptr); line;
-	     line = strtok_r(NULL, "\n", &saveptr)) {
+	     line = strtok_r(nullptr, "\n", &saveptr)) {
 		char *eq, *key, *val;
 		char typedir[TS_PATH_MAX];
 
@@ -281,17 +281,17 @@ theme_vars_for_app(Theme *t, const char *app_name)
 	return vars;
 }
 
-int
+bool
 theme_allows_app(const Theme *t, const char *app_name)
 {
 	size_t i;
 
 	if (!t->apps)
-		return 1;
+		return true;
 
 	for (i = 0; i < t->napps; i++)
 		if (strcmp(t->apps[i], app_name) == 0)
-			return 1;
+			return true;
 
-	return 0;
+	return false;
 }

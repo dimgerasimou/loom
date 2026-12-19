@@ -33,6 +33,10 @@ _loom_complete_options() {
 		'--list:list configured themes'
 		'--current:print current theme'
 		'--config:use a different config directory'
+		'-f:rewrite and reload every app'
+		'--force:rewrite and reload every app'
+		'-v:print what is written or skipped'
+		'--verbose:print what is written or skipped'
 	)
 	# note: tag deliberately isn't "options" - zsh's _describe special-cases
 	# that name and hides matches until the current word starts with "-"

@@ -28,7 +28,7 @@ run_capture(const char *path)
 
 	if (pipe(p) < 0) {
 		warn("pipe:");
-		return NULL;
+		return nullptr;
 	}
 
 	pid = fork();
@@ -36,12 +36,12 @@ run_capture(const char *path)
 		warn("fork:");
 		close(p[0]);
 		close(p[1]);
-		return NULL;
+		return nullptr;
 	}
 
 	if (pid == 0) {
 		argv[0] = (char *)path;
-		argv[1] = NULL;
+		argv[1] = nullptr;
 
 		close(p[0]);
 		if (dup2(p[1], STDOUT_FILENO) < 0)
@@ -58,20 +58,20 @@ run_capture(const char *path)
 	if (waitpid(pid, &status, 0) < 0) {
 		warn("waitpid(%s):", path);
 		free(out);
-		return NULL;
+		return nullptr;
 	}
 
 	if (WIFSIGNALED(status)) {
 		warn("%s was killed by signal %d", path, WTERMSIG(status));
 		free(out);
-		return NULL;
+		return nullptr;
 	}
 
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		warn("%s exited with status %d", path,
 		     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 		free(out);
-		return NULL;
+		return nullptr;
 	}
 
 	return out;
@@ -85,7 +85,7 @@ parse_kv_text(const char *text, KV *kv, const char *path)
 	copy = estrdup(text);
 
 	for (line = strtok_r(copy, "\n", &saveptr); line;
-	     line = strtok_r(NULL, "\n", &saveptr)) {
+	     line = strtok_r(nullptr, "\n", &saveptr)) {
 		char *eq, *key, *val;
 
 		key = strtrim(line);
@@ -132,7 +132,7 @@ load_kv_source(const char *path)
 		text = read_file(path);
 
 	if (!text)
-		return NULL;
+		return nullptr;
 
 	kv = kv_create();
 	parse_kv_text(text, kv, path);

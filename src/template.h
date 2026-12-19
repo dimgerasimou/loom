@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_TEMPLATE_H
-#define LOOM_TEMPLATE_H
+#pragma once
 
 #include "kv.h"
 
@@ -10,6 +9,10 @@
  * NAME. A NAME not present in vars is left untouched, "@" included. Macro
  * names never cross a newline, so a stray unmatched '@' can't swallow the
  * rest of the file looking for its pair.
+ *
+ * "@NAME|filters@" passes the value through color_filter() (see color.h);
+ * a value or filter it rejects is fatal, since nothing has been written
+ * yet at any point substitution runs.
  *
  * Returns a newly malloc'd, NUL-terminated string; caller frees it.
  */
@@ -34,4 +37,3 @@ char *template_substitute_check(const char *text, const KV *vars,
  */
 char *template_find_macro(const char *text);
 
-#endif /* LOOM_TEMPLATE_H */

@@ -15,13 +15,13 @@
 #include "template.h"
 #include "utils.h"
 
-static int
-parse_bool(const char *s, int fallback)
+static bool
+parse_bool(const char *s, bool fallback)
 {
 	if (!strcasecmp(s, "yes") || !strcasecmp(s, "true") || !strcasecmp(s, "1"))
-		return 1;
+		return true;
 	if (!strcasecmp(s, "no") || !strcasecmp(s, "false") || !strcasecmp(s, "0"))
-		return 0;
+		return false;
 
 	warn("unrecognized boolean value '%s', ignoring", s);
 	return fallback;
@@ -61,7 +61,7 @@ static char *
 substitute_strict(const char *text, const KV *vars, const char *app,
                   const char *what)
 {
-	char *missing = NULL;
+	char *missing = nullptr;
 	char *out = template_substitute_check(text, vars, &missing);
 	char *leftover;
 
@@ -78,7 +78,7 @@ substitute_strict(const char *text, const KV *vars, const char *app,
 	return out;
 }
 
-static int
+[[nodiscard]] static int
 write_file_atomic(const char *path, const char *data, size_t len)
 {
 	char tmp[TS_PATH_MAX + 16];
@@ -123,19 +123,19 @@ app_parse(const char *path, const char *name)
 {
 	char *text, *copy, *line, *saveptr;
 	App *a;
-	AppFile *cur = NULL;
+	AppFile *cur = nullptr;
 
 	text = read_file(path);
 	if (!text)
-		return NULL;
+		return nullptr;
 
 	a = ecalloc(1, sizeof(App));
 	a->name = estrdup(name);
-	a->enabled = 1;
+	a->enabled = true;
 
 	copy = estrdup(text);
 	for (line = strtok_r(copy, "\n", &saveptr); line;
-	     line = strtok_r(NULL, "\n", &saveptr)) {
+	     line = strtok_r(nullptr, "\n", &saveptr)) {
 		char *key, *val, *eq;
 
 		key = strtrim(line);
@@ -165,6 +165,11 @@ app_parse(const char *path, const char *name)
 
 		if (strcmp(key, "enabled") == 0) {
 			a->enabled = parse_bool(val, a->enabled);
+		} else if (strcmp(key, "requires") == 0) {
+			for (size_t i = 0; i < a->nrequires; i++)
+				free(a->requires[i]);
+			free(a->requires);
+			a->requires = split_words(val, &a->nrequires);
 		} else if (strcmp(key, "reload") == 0) {
 			free(a->reload);
 			a->reload = estrdup(val);
@@ -194,12 +199,63 @@ app_free(App *a)
 
 	free(a->name);
 	free(a->reload);
+	for (i = 0; i < a->nrequires; i++)
+		free(a->requires[i]);
+	free(a->requires);
 	for (i = 0; i < a->nfiles; i++) {
 		free(a->files[i].tmpl);
 		free(a->files[i].target);
 	}
 	free(a->files);
 	free(a);
+}
+
+static bool
+in_path(const char *cmd)
+{
+	const char *path = getenv("PATH");
+	char *copy, *dir, *saveptr;
+	bool found = false;
+
+	if (!path || !*path)
+		return false;
+
+	copy = estrdup(path);
+	for (dir = strtok_r(copy, ":", &saveptr); dir && !found;
+	     dir = strtok_r(nullptr, ":", &saveptr)) {
+		char full[TS_PATH_MAX];
+
+		pathf(full, sizeof(full), "%s/%s", dir, cmd);
+		found = access(full, X_OK) == 0;
+	}
+	free(copy);
+
+	return found;
+}
+
+bool
+app_installed(const App *a)
+{
+	for (size_t i = 0; i < a->nrequires; i++) {
+		const char *req = a->requires[i];
+		bool found;
+
+		if (strchr(req, '/')) {
+			char *path = expand_home(req);
+
+			found = access(path, F_OK) == 0;
+			free(path);
+		} else {
+			found = in_path(req);
+		}
+
+		if (!found) {
+			vinfo("%s: %s not found, skipping", a->name, req);
+			return false;
+		}
+	}
+
+	return true;
 }
 
 void
@@ -228,7 +284,7 @@ app_render(const App *a, const KV *vars, const char *config_root)
 
 	if (!a->enabled) {
 		vinfo("%s: disabled, skipping", a->name);
-		return NULL;
+		return nullptr;
 	}
 
 	r = ecalloc(1, sizeof(Rendered));
@@ -287,23 +343,47 @@ app_render(const App *a, const KV *vars, const char *config_root)
 	return r;
 }
 
+static bool
+same_content(const char *path, const char *content)
+{
+	char *current;
+	bool same;
+
+	if (access(path, F_OK) != 0)
+		return false;
+	if (!(current = read_file(path)))
+		return false;
+
+	same = strcmp(current, content) == 0;
+	free(current);
+	return same;
+}
+
 void
 app_commit(const Rendered *r)
 {
-	size_t i;
+	bool changed = r->nfiles == 0;
 
-	for (i = 0; i < r->nfiles; i++) {
-		if (write_file_atomic(r->files[i].target, r->files[i].content,
-		                      strlen(r->files[i].content)) != 0)
-			warn("%s: failed to write %s", r->name, r->files[i].target);
+	for (size_t i = 0; i < r->nfiles; i++) {
+		const RenderedFile *f = &r->files[i];
+
+		if (!force && same_content(f->target, f->content)) {
+			vinfo("%s: %s unchanged", r->name, f->target);
+			continue;
+		}
+
+		changed = true;
+		if (write_file_atomic(f->target, f->content, strlen(f->content)) != 0)
+			warn("%s: failed to write %s", r->name, f->target);
 		else
-			vinfo("%s: wrote %s", r->name, r->files[i].target);
+			vinfo("%s: wrote %s", r->name, f->target);
 	}
 
-	if (r->reload && *r->reload) {
-		int rc = system(r->reload);
+	if (!changed || !r->reload || !*r->reload)
+		return;
 
-		if (rc != 0)
-			warn("%s: reload command exited with status %d", r->name, rc);
-	}
+	int rc = system(r->reload);
+
+	if (rc != 0)
+		warn("%s: reload command exited with status %d", r->name, rc);
 }

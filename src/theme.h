@@ -1,7 +1,6 @@
 /* See LICENSE file for copyright and license details. */
 
-#ifndef LOOM_THEME_H
-#define LOOM_THEME_H
+#pragma once
 
 #include <stddef.h>
 
@@ -72,7 +71,7 @@ void theme_override_module(Theme *t, const char *config_root,
 void theme_preload(Theme *t, char *const *app_names, size_t napps);
 
 /* True if app_name is allowed by t's "apps =" allowlist (or none is set). */
-int    theme_allows_app(const Theme *t, const char *app_name);
+bool   theme_allows_app(const Theme *t, const char *app_name);
 
 /*
  * Resolves the variable set app_name sees under theme t: for each
@@ -94,4 +93,3 @@ int    theme_allows_app(const Theme *t, const char *app_name);
  */
 KV *theme_vars_for_app(Theme *t, const char *app_name);
 
-#endif /* LOOM_THEME_H */
