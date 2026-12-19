@@ -8,6 +8,8 @@
 
 static constexpr size_t KV_INITIAL_CAP = 16;
 
+static void kv_grow(KV *kv);
+
 static void
 kv_grow(KV *kv)
 {

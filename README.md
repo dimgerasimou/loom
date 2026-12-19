@@ -110,7 +110,7 @@ A generated one, `~/.config/loom/modules/palette/pywal/common` (executable):
 
 ```sh
 #!/bin/sh
-wal -i "$1" -n -q -o /dev/null
+wal -i "$LOOM_WALLPAPER" -n -q -o /dev/null
 . "$HOME/.cache/wal/colors.sh"
 printf 'BACKGROUND = %s\n' "$background"
 printf 'FOREGROUND = %s\n' "$foreground"
@@ -269,10 +269,10 @@ loom -v <name>                  # same, printing what was written or skipped
 loom --list                     # list configured theme names
 loom --current                  # print the currently active theme
 loom --config <dir>             # use a different config directory
-loom wallpaper [args]           # pick a wallpaper, then re-apply the
-                                   # current theme (regenerates a
-                                   # wallpaper-derived module; a no-op
-                                   # for a static one)
+loom wallpaper                  # pick a wallpaper, set it, re-apply the theme
+loom wallpaper <image>          # same, with that image
+loom wallpaper --output <name>  # set the current wallpaper on one output
+loom wallpaper --current        # print the current wallpaper
 loom module list [type]         # list module types, or presets under one
 loom module current [type]      # print the current theme's active preset(s)
 loom module set <type> <name>   # one-shot: re-apply the current theme
@@ -280,12 +280,47 @@ loom module set <type> <name>   # one-shot: re-apply the current theme
                                    # persisted, next apply reverts
 ```
 
-The menu is `menu` by default, called as `menu -p PROMPT`; set `MENUCMD`
-to use another (e.g. `MENUCMD="fuzzel --dmenu" loom`).
+The menu is `fuzzel --dmenu` by default, called with `-p PROMPT` added;
+set `MENUCMD` to use another (e.g. `MENUCMD="rofi -dmenu" loom`).
 
-`loom wallpaper` copies the chosen image to
-`~/.local/state/loom/wallpaper` and re-applies the current theme, so a
-wallpaper-derived palette regenerates and an app's reload can set it.
+## Wallpapers
+
+`~/.config/loom/wallpaper.conf` says where images are picked from and how
+they are set. loom runs the commands with `sh -c`, with the image's path
+in `$LOOM_WALLPAPER` (and the output's name in `$LOOM_OUTPUT`):
+
+```
+dir    = ~/Pictures/Wallpapers
+set    = awww img "$LOOM_WALLPAPER" --transition-type grow --transition-duration 1.2
+output = ~/.config/loom/scripts/awww-output
+```
+
+`loom wallpaper` lists the images in `dir/<current theme>/`, or every
+image in `dir` and its subdirectories if the theme has none of its own.
+The chosen image is linked from `~/.local/state/loom/wallpaper`, `set` is
+run, and the current theme is re-applied, so a palette generated from the
+wallpaper follows it. Every app's variables include `WALLPAPER`, and
+`$LOOM_WALLPAPER` is set for palette generators and reload commands.
+
+`output` is for an output that appears later, such as a monitor plugged
+in: have the compositor run `loom wallpaper --output NAME` when it does.
+With Hyprland and awww, the daemon learns about a new output a moment
+after the hook runs, so `scripts/awww-output` waits for it:
+
+```sh
+#!/bin/sh
+i=0
+until awww query 2>/dev/null | grep -qF ": $LOOM_OUTPUT: "; do
+	i=$((i + 1))
+	[ "$i" -le 40 ] || exit 1
+	sleep 0.05
+done
+awww query | grep -F ": $LOOM_OUTPUT: " | grep -qF "image: $LOOM_WALLPAPER" && exit 0
+exec awww img --outputs "$LOOM_OUTPUT" --transition-type none "$LOOM_WALLPAPER"
+```
+
+Without `wallpaper.conf`, images come from `~/.config/loom/wallpapers`
+and nothing is run.
 
 ## Setting up a theme from scratch
 
@@ -315,7 +350,7 @@ app's variable set. See `man loom` for the full key reference.
 
 ## Dependencies
 
-- a menu taking `-p PROMPT` and a list on stdin (`menu` by default, or
+- a menu taking `-p PROMPT` and a list on stdin (`fuzzel` by default, or
   anything via `MENUCMD`)
 - [`python-pywal`](https://archlinux.org/packages/extra/any/python-pywal/)
   (provides `wal`), only needed if you write a pywal-backed palette script
@@ -343,7 +378,7 @@ make debug   # AddressSanitizer/UBSan build, for development
 
 Bind `loom` (theme picker) and `loom wallpaper` (wallpaper picker) to keys
 in your compositor, e.g. with Hyprland's Lua config, a bind whose
-dispatcher is `hl.dsp.exec_cmd("loom")`.
+dispatcher is `hl.dsp.exec_cmd("loom wallpaper")`.
 
 ## License
 

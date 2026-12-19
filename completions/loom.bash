@@ -20,13 +20,21 @@ _loom_themes()
 	done
 }
 
-# Wallpapers are offered as full paths so the completion is usable from
-# anywhere; the menu's own labels are relative to <config>/wallpapers.
+_loom_wallpaper_dir()
+{
+	local dir
+	dir=$(sed -n 's/^[[:space:]]*dir[[:space:]]*=[[:space:]]*//p' "$1/wallpaper.conf" 2>/dev/null | tail -n1)
+	dir=${dir%"${dir##*[![:space:]]}"}
+	[[ -n $dir ]] || dir=$1/wallpapers
+	printf '%s' "${dir/#\~/$HOME}"
+}
+
 _loom_wallpapers()
 {
-	local dir=$1 f ext
+	local dir f ext
+	dir=$(_loom_wallpaper_dir "$1")
 	for ext in jpg jpeg png webp bmp gif tif tiff; do
-		for f in "$dir"/wallpapers/*."$ext" "$dir"/wallpapers/*/*."$ext"; do
+		for f in "$dir"/*."$ext" "$dir"/*/*."$ext"; do
 			[[ -e $f ]] || continue
 			printf '%s\n' "$f"
 		done
@@ -83,7 +91,12 @@ _loom()
 	case ${words[start]} in
 	wallpaper)
 		if ((cword == start + 1)); then
-			COMPREPLY=($(compgen -W "$(_loom_wallpapers "$config_root")" -- "$cur"))
+			local w
+			COMPREPLY=($(compgen -W "--output --current" -- "$cur"))
+			while IFS= read -r w; do
+				[[ $w == "$cur"* ]] && COMPREPLY+=("$w")
+			done < <(_loom_wallpapers "$config_root")
+			compopt -o filenames
 			_filedir '@(jpg|jpeg|png|webp|bmp|gif|tif|tiff|JPG|JPEG|PNG)'
 		fi
 		;;

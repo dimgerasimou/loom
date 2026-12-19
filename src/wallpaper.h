@@ -4,50 +4,40 @@
 
 #include <stddef.h>
 
-/* One selectable image: what the menu shows, and where it actually is. */
 typedef struct {
-	char *label;
+	char *label; /* what the menu shows */
 	char *path;
 } Wallpaper;
 
+/* <config>/wallpaper.conf. Every command may be nullptr. */
+typedef struct {
+	char *dir;    /* where images are picked from */
+	char *set;    /* sets the wallpaper on every output */
+	char *output; /* sets it on one output, for an output that appears */
+} WallpaperConfig;
+
+/* Reads <config>/wallpaper.conf. Without it, dir is <config>/wallpapers
+ * and there are no commands. */
+void wallpaper_config_load(const char *config_root, WallpaperConfig *wc);
+void wallpaper_config_free(WallpaperConfig *wc);
+
 /*
- * Lists the images offered for `theme`, sorted by label.
- *
- * Wallpapers live in <config_root>/wallpapers/<theme>/, which is a plain
- * directory rather than a module: a module is a set of "KEY = value"
- * layers merged into every app's variables, and an image is neither a
- * variable nor per-app. Keying the directory by theme name is all the
- * association that's needed.
- *
- * A theme with no directory of its own - or an empty one - falls back to
- * every image under <config_root>/wallpapers, labelled "<theme>/<file>"
- * so the menu still shows where each came from. That's what makes a
- * generated palette like pywal work: it derives its colors from whatever
- * image it's given, so restricting it to a set of its own would be
- * backwards.
- *
- * theme may be NULL (no theme applied yet), which takes the same
- * fallback. Returns NULL with *out_n == 0 if there are no images at all.
+ * Lists the images in <dir>/<theme>, or, if there are none, every image in
+ * dir and its subdirectories, labelled "<subdir>/<file>". Sorted by label.
+ * theme may be nullptr.
  */
-Wallpaper *wallpaper_list(const char *config_root, const char *theme,
-                           size_t *out_n);
+Wallpaper *wallpaper_list(const char *dir, const char *theme, size_t *out_n);
 void       wallpaper_list_free(Wallpaper *list, size_t n);
 
+/* Points <state>/wallpaper at image. Dies if image isn't a readable file. */
+void wallpaper_install(const char *image);
+
+/* Returns the image <state>/wallpaper points at, newly allocated, or
+ * nullptr if none is set or it no longer exists. */
+[[nodiscard]] char *wallpaper_current(void);
+
 /*
- * Copies src into the state directory as "wallpaper.<ext>" and points
- * "<state>/wallpaper" at it, so consumers (feh, a pywal palette, your
- * xinitrc) have one stable path that never changes with the image's
- * format. The copy is byte-for-byte - no format conversion, so no
- * ImageMagick dependency and no re-encoding a PNG into a lossy JPEG just
- * to satisfy a filename.
- *
- * Any previously installed wallpaper.* is removed. Dies if src isn't a
- * readable regular file or the copy fails; a wallpaper that couldn't be
- * installed must not leave a half-written one behind for the next theme
- * apply to pick up.
+ * Runs cmd with sh -c and $LOOM_WALLPAPER set to image, plus $LOOM_OUTPUT
+ * set to output if it isn't nullptr. Returns its exit status.
  */
-void wallpaper_install(const char *src);
-
-/* Fills buf with "<state>/wallpaper" - the stable path installed above. */
-void wallpaper_path(char *buf, size_t bufsz);
-
+int wallpaper_run(const char *cmd, const char *image, const char *output);

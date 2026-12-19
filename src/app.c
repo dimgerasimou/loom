@@ -15,6 +15,14 @@
 #include "template.h"
 #include "utils.h"
 
+static bool  parse_bool(const char *s, bool fallback);
+static char *substitute_strict(const char *text, const KV *vars, const char *app,
+                               const char *what);
+[[nodiscard]] static int write_file_atomic(const char *path, const char *data,
+                                           size_t len);
+static bool  in_path(const char *cmd);
+static bool  same_content(const char *path, const char *content);
+
 static bool
 parse_bool(const char *s, bool fallback)
 {
@@ -27,36 +35,8 @@ parse_bool(const char *s, bool fallback)
 	return fallback;
 }
 
-static char *
-expand_home(const char *path)
-{
-	const char *home;
-	char *out;
-	size_t homelen, restlen;
-
-	if (path[0] != '~' || (path[1] != '/' && path[1] != '\0'))
-		return estrdup(path);
-
-	home = getenv("HOME");
-	if (!home || !*home)
-		die("HOME is not set");
-
-	homelen = strlen(home);
-	restlen = strlen(path + 1);
-	out = emalloc(homelen + restlen + 1);
-	memcpy(out, home, homelen);
-	memcpy(out + homelen, path + 1, restlen + 1);
-	return out;
-}
-
-/*
- * Substitutes text and refuses to hand back anything with a macro still
- * in it. Two ways one survives: the template named a variable no selected
- * module defines (caught by the missing out-param), or a module *value*
- * referenced a variable defined later, which merge_expanded deliberately
- * leaves literal and which would then be copied through verbatim (caught
- * by the second scan).
- */
+/* A macro can survive two ways: the template names a variable nobody
+ * sets, or a module value refers to one set later. */
 static char *
 substitute_strict(const char *text, const KV *vars, const char *app,
                   const char *what)
@@ -166,9 +146,7 @@ app_parse(const char *path, const char *name)
 		if (strcmp(key, "enabled") == 0) {
 			a->enabled = parse_bool(val, a->enabled);
 		} else if (strcmp(key, "requires") == 0) {
-			for (size_t i = 0; i < a->nrequires; i++)
-				free(a->requires[i]);
-			free(a->requires);
+			free_words(a->requires, a->nrequires);
 			a->requires = split_words(val, &a->nrequires);
 		} else if (strcmp(key, "reload") == 0) {
 			free(a->reload);
@@ -199,9 +177,7 @@ app_free(App *a)
 
 	free(a->name);
 	free(a->reload);
-	for (i = 0; i < a->nrequires; i++)
-		free(a->requires[i]);
-	free(a->requires);
+	free_words(a->requires, a->nrequires);
 	for (i = 0; i < a->nfiles; i++) {
 		free(a->files[i].tmpl);
 		free(a->files[i].target);

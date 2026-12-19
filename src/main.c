@@ -1,9 +1,25 @@
-/* See LICENSE file for copyright and license details. */
+/* loom
+ * Copyright (c) 2026 Dimitris Gerasimou
+ * Licensed under the GNU General Public License v3.
+ *
+ * Applies a theme to any number of apps. A theme picks presets of modules
+ * (sets of variables, such as a palette), and every app's templates are
+ * rendered against those variables and its reload command is run. loom
+ * knows nothing about any app: everything is read from ~/.config/loom.
+ *
+ * An apply renders every template in memory first and writes nothing
+ * until all of them succeeded, so a broken palette leaves every app as it
+ * was.
+ *
+ * It also picks wallpapers, and re-applies the theme so a palette made
+ * from the wallpaper follows it.
+ *
+ * To understand everything, start reading main().
+ */
 
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include <dirent.h>
-#include <linux/limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,48 +34,64 @@
 #include "utils.h"
 #include "wallpaper.h"
 
+static constexpr char DEFAULT_MENU[] = "fuzzel --dmenu";
+
 enum { RD = 0, WR = 1 };
 enum { TO_CHILD = 0, FROM_CHILD = 1 };
+
+static void   usage(void);
+static void   state_file_path(char *buf, size_t bufsz);
+static int    cmp_str(const void *a, const void *b);
+static char **list_conf_basenames(const char *dir, size_t *out_n);
+static char **list_subdirs(const char *dir, size_t *out_n);
+static bool   is_dir_path(const char *path);
+static void   write_state(const char *name);
+static char  *read_state(void);
+static void   render_theme(const char *config_root, Theme *t);
+static void   apply_theme(const char *config_root, const char *name);
+static char  *run_menu(const char *list, const char *argv[]);
+static char  *menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra);
+static void   pick_and_apply(const char *config_root, char **extra_args, int n_extra);
+static char  *pick_wallpaper(const char *dir, const char *theme, char **args, int nargs);
+static void   cmd_wallpaper(const char *config_root, char **args, int nargs);
+static void   module_usage(void);
+static void   cmd_module_list(const char *config_root, char **args, int nargs);
+static void   cmd_module_current(const char *config_root, char **args, int nargs);
+static void   cmd_module_set(const char *config_root, char **args, int nargs);
+static void   cmd_module(const char *config_root, char **args, int nargs);
 
 static void
 usage(void)
 {
-	printf(
-	    "usage: %s [-f] [-v] [--config dir] [theme]\n"
-	    "       %s --list\n"
-	    "       %s --current\n"
-	    "       %s [--config dir] wallpaper [image | menu options...]\n"
-	    "       %s [--config dir] module list [type]\n"
-	    "       %s [--config dir] module current [type]\n"
-	    "       %s [--config dir] module set <type> <name>\n"
-	    "\n"
-	    "-f, --force    write every file and run every reload, even if unchanged\n"
-	    "-v, --verbose  print what is written, skipped or unchanged\n"
-	    "\n"
-	    "With no arguments, prompts (via $MENUCMD, default menu) to pick one\n"
-	    "of the themes in <config>/themes and applies it. A known theme name\n"
-	    "applies it directly, with no prompt.\n"
-	    "\n"
-	    "'wallpaper' given an image path installs that image; given nothing\n"
-	    "(or only menu options) it prompts with the wallpapers in\n"
-	    "<config>/wallpapers/<current theme>, falling back to every wallpaper\n"
-	    "under <config>/wallpapers if that theme has none of its own. Either\n"
-	    "way the image is copied to <state>/loom/wallpaper and the current\n"
-	    "theme is re-applied, so any wallpaper-derived module (e.g. a pywal\n"
-	    "palette) regenerates.\n"
-	    "\n"
-	    "'module' inspects or one-shot overrides a single module type of the\n"
-	    "currently applied theme: 'list' names module types (or, given one,\n"
-	    "the presets under it); 'current' prints the active preset(s); 'set'\n"
-	    "re-renders the current theme with that type swapped to a different\n"
-	    "preset, without editing or persisting anything - the next normal\n"
-	    "apply reverts to the theme file's own selection.\n",
-	    get_name(), get_name(), get_name(), get_name(), get_name(), get_name(),
-	    get_name());
+	const char *n = get_name();
+
+	printf("usage: %s [-f] [-v] [--config dir] [theme | menu options...]\n"
+	       "       %s --list | --current\n"
+	       "       %s wallpaper [image | --output name | --current | menu options...]\n"
+	       "       %s module list [type]\n"
+	       "       %s module current [type]\n"
+	       "       %s module set <type> <name>\n"
+	       "\n"
+	       "With no theme, picks one with $MENUCMD (default fuzzel --dmenu) and applies it.\n"
+	       "\n"
+	       "  -f, --force         write every file and run every reload, even if unchanged\n"
+	       "  -v, --verbose       print what is written, skipped or unchanged\n"
+	       "  --config dir        use dir instead of ~/.config/loom\n"
+	       "  --list              print the configured themes\n"
+	       "  --current           print the applied theme\n"
+	       "\n"
+	       "  wallpaper           pick a wallpaper, set it and re-apply the theme\n"
+	       "  wallpaper image     same, with image\n"
+	       "  wallpaper --output name\n"
+	       "                      set the current wallpaper on output name\n"
+	       "  wallpaper --current print the current wallpaper\n"
+	       "\n"
+	       "  module list         print the module types, or the presets of one\n"
+	       "  module current      print the applied theme's presets\n"
+	       "  module set          apply the theme once with another preset\n",
+	       n, n, n, n, n, n);
 }
 
-/* The current-theme marker lives beside the installed wallpaper in the
- * state directory; see state_dir_path() in utils.c. */
 static void
 state_file_path(char *buf, size_t bufsz)
 {
@@ -75,8 +107,6 @@ cmp_str(const void *a, const void *b)
 	return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* Lists the *.conf basenames (extension stripped) directly under dir,
- * sorted. Used for both <config>/themes and <config>/apps. */
 static char **
 list_conf_basenames(const char *dir, size_t *out_n)
 {
@@ -85,11 +115,9 @@ list_conf_basenames(const char *dir, size_t *out_n)
 	char **names = nullptr;
 	size_t n = 0, cap = 0;
 
-	d = opendir(dir);
-	if (!d) {
-		*out_n = 0;
+	*out_n = 0;
+	if (!(d = opendir(dir)))
 		return nullptr;
-	}
 
 	while ((de = readdir(d))) {
 		size_t len = strlen(de->d_name);
@@ -108,7 +136,44 @@ list_conf_basenames(const char *dir, size_t *out_n)
 	}
 	closedir(d);
 
-	qsort(names, n, sizeof(*names), cmp_str);
+	if (n)
+		qsort(names, n, sizeof(*names), cmp_str);
+	*out_n = n;
+	return names;
+}
+
+static char **
+list_subdirs(const char *dir, size_t *out_n)
+{
+	DIR *d;
+	struct dirent *de;
+	char **names = nullptr;
+	size_t n = 0, cap = 0;
+
+	*out_n = 0;
+	if (!(d = opendir(dir)))
+		return nullptr;
+
+	while ((de = readdir(d))) {
+		char path[TS_PATH_MAX];
+
+		if (de->d_name[0] == '.')
+			continue;
+
+		pathf(path, sizeof(path), "%s/%s", dir, de->d_name);
+		if (!is_dir_path(path))
+			continue;
+
+		if (n == cap) {
+			cap = cap ? cap * 2 : 8;
+			names = erealloc(names, cap * sizeof(*names));
+		}
+		names[n++] = estrdup(de->d_name);
+	}
+	closedir(d);
+
+	if (n)
+		qsort(names, n, sizeof(*names), cmp_str);
 	*out_n = n;
 	return names;
 }
@@ -121,57 +186,6 @@ is_dir_path(const char *path)
 	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/* Lists the directory names directly under dir, sorted, skipping "." and
- * "..". Used to list module types (<config>/modules) and presets
- * (<config>/modules/<type>). */
-static char **
-list_subdirs(const char *dir, size_t *out_n)
-{
-	DIR *d;
-	struct dirent *de;
-	char **names = nullptr;
-	size_t n = 0, cap = 0;
-
-	d = opendir(dir);
-	if (!d) {
-		*out_n = 0;
-		return nullptr;
-	}
-
-	while ((de = readdir(d))) {
-		char path[TS_PATH_MAX];
-		struct stat st;
-
-		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
-			continue;
-
-		pathf(path, sizeof(path), "%s/%s", dir, de->d_name);
-		if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
-			continue;
-
-		if (n == cap) {
-			cap = cap ? cap * 2 : 8;
-			names = erealloc(names, cap * sizeof(*names));
-		}
-		names[n++] = estrdup(de->d_name);
-	}
-	closedir(d);
-
-	qsort(names, n, sizeof(*names), cmp_str);
-	*out_n = n;
-	return names;
-}
-
-static void
-free_names(char **names, size_t n)
-{
-	size_t i;
-
-	for (i = 0; i < n; i++)
-		free(names[i]);
-	free(names);
-}
-
 static void
 write_state(const char *name)
 {
@@ -182,8 +196,7 @@ write_state(const char *name)
 	if (ensure_parent_dirs(path) != 0)
 		return;
 
-	fp = fopen(path, "w");
-	if (!fp) {
+	if (!(fp = fopen(path, "w"))) {
 		warn("fopen(%s):", path);
 		return;
 	}
@@ -194,14 +207,12 @@ write_state(const char *name)
 static char *
 read_state(void)
 {
-	char path[TS_PATH_MAX];
+	char path[TS_PATH_MAX], line[256];
 	FILE *fp;
-	char line[256];
 	size_t len;
 
 	state_file_path(path, sizeof(path));
-	fp = fopen(path, "r");
-	if (!fp)
+	if (!(fp = fopen(path, "r")))
 		return nullptr;
 
 	if (!fgets(line, sizeof(line), fp)) {
@@ -214,28 +225,15 @@ read_state(void)
 	if (len && line[len - 1] == '\n')
 		line[--len] = '\0';
 
-	if (!len)
-		return nullptr;
-
-	return estrdup(line);
+	return len ? estrdup(line) : nullptr;
 }
 
-/* Renders every enabled, allowed app's template(s) under theme t, then
- * writes them and runs each reload command. Shared by a full theme apply
- * and a one-shot `module set` re-render - neither writes state or prints
- * here, that's the caller's call.
- *
- * Deliberately two-phase. Every module source is loaded up front, and
- * every template is rendered into memory, before a single byte is
- * written: a generated palette that fails, or a macro that resolves to
- * nothing, then aborts the whole apply with the session untouched.
- * Interleaving render and write is what let a failed `wal` run put a
- * literal "@BG@" into Xresources and take dwm down with it. */
 static void
 render_theme(const char *config_root, Theme *t)
 {
 	char appsdir[TS_PATH_MAX];
 	char **appnames, **names;
+	char *wallpaper;
 	App **apps;
 	Rendered **rendered;
 	size_t napps, nused = 0, nrendered = 0, i;
@@ -244,8 +242,12 @@ render_theme(const char *config_root, Theme *t)
 	appnames = list_conf_basenames(appsdir, &napps);
 	if (!napps) {
 		warn("no apps configured under %s", appsdir);
-		free_names(appnames, napps);
 		return;
+	}
+
+	if ((wallpaper = wallpaper_current())) {
+		kv_set(t->base, "WALLPAPER", wallpaper);
+		free(wallpaper);
 	}
 
 	apps = emalloc(napps * sizeof(*apps));
@@ -271,9 +273,6 @@ render_theme(const char *config_root, Theme *t)
 		names[nused++] = appnames[i];
 	}
 
-	/* Loads (and caches) every module layer these apps could ask for,
-	 * running each generated source exactly once. Dies here if any of
-	 * them fails, before anything downstream has been touched. */
 	theme_preload(t, names, nused);
 
 	rendered = emalloc(napps * sizeof(*rendered));
@@ -286,8 +285,7 @@ render_theme(const char *config_root, Theme *t)
 			rendered[nrendered++] = r;
 	}
 
-	/* Past this point nothing can fail the apply, so writes and reloads
-	 * run as a block. */
+	/* everything rendered: nothing past here can fail the apply */
 	for (i = 0; i < nrendered; i++) {
 		app_commit(rendered[i]);
 		rendered_free(rendered[i]);
@@ -298,7 +296,7 @@ render_theme(const char *config_root, Theme *t)
 	free(apps);
 	free(rendered);
 	free(names);
-	free_names(appnames, napps);
+	free_words(appnames, napps);
 }
 
 static void
@@ -306,8 +304,7 @@ apply_theme(const char *config_root, const char *name)
 {
 	Theme *t;
 
-	t = theme_resolve(config_root, name);
-	if (!t)
+	if (!(t = theme_resolve(config_root, name)))
 		die("unknown theme '%s'", name);
 
 	render_theme(config_root, t);
@@ -317,9 +314,6 @@ apply_theme(const char *config_root, const char *name)
 	printf("applied theme '%s'\n", name);
 }
 
-/* Writes list to the menu command's stdin and returns its trimmed
- * response, or NULL if empty/cancelled. Mirrors the pipe/fork/execvp
- * pattern used by every other menu-driven tool in this ecosystem. */
 static char *
 run_menu(const char *list, const char *argv[])
 {
@@ -333,19 +327,12 @@ run_menu(const char *list, const char *argv[])
 	if (pipe(p[TO_CHILD]) < 0 || pipe(p[FROM_CHILD]) < 0)
 		die("pipe:");
 
-	pid = fork();
-	if (pid < 0) {
-		close(p[TO_CHILD][RD]);
-		close(p[TO_CHILD][WR]);
-		close(p[FROM_CHILD][RD]);
-		close(p[FROM_CHILD][WR]);
+	if ((pid = fork()) < 0)
 		die("fork:");
-	}
 
 	if (pid == 0) {
-		if (dup2(p[TO_CHILD][RD], STDIN_FILENO) < 0)
-			_exit(127);
-		if (dup2(p[FROM_CHILD][WR], STDOUT_FILENO) < 0)
+		if (dup2(p[TO_CHILD][RD], STDIN_FILENO) < 0 ||
+		    dup2(p[FROM_CHILD][WR], STDOUT_FILENO) < 0)
 			_exit(127);
 
 		close(p[TO_CHILD][RD]);
@@ -373,8 +360,12 @@ run_menu(const char *list, const char *argv[])
 
 	n = read(p[FROM_CHILD][RD], buf, sizeof(buf) - 1);
 	close(p[FROM_CHILD][RD]);
-
 	waitpid(pid, &status, 0);
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+		warn("could not run the menu '%s'; set $MENUCMD", argv[0]);
+		return nullptr;
+	}
 
 	if (n <= 0)
 		return nullptr;
@@ -383,45 +374,34 @@ run_menu(const char *list, const char *argv[])
 	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
 		buf[--n] = '\0';
 
-	if (!buf[0])
-		return nullptr;
-
-	return estrdup(buf);
+	return buf[0] ? estrdup(buf) : nullptr;
 }
 
-/* Runs $MENUCMD (default menu) over a newline-separated list with the
- * given prompt, forwarding any extra args the caller was handed straight
- * through to it. Returns the selection, or NULL if the menu was
- * dismissed. */
 static char *
 menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra)
 {
-	const char *menucmd_env;
-	char **menu_words;
-	size_t n_menu_words;
+	const char *env = getenv("MENUCMD");
 	const char **argv;
-	int ai, j, argc_menu;
+	char **words;
+	size_t nwords;
+	int ai = 0;
 	char *choice;
 
-	menucmd_env = getenv("MENUCMD");
-	menu_words = split_words(menucmd_env && *menucmd_env ? menucmd_env : "menu",
-	                          &n_menu_words);
+	words = split_words(env && *env ? env : DEFAULT_MENU, &nwords);
 
-	argc_menu = (int)n_menu_words + 2 + n_extra;
-	argv = emalloc((size_t)(argc_menu + 1) * sizeof(*argv));
-	ai = 0;
-	for (j = 0; j < (int)n_menu_words; j++)
-		argv[ai++] = menu_words[j];
+	argv = emalloc((nwords + 3 + (size_t)n_extra) * sizeof(*argv));
+	for (size_t j = 0; j < nwords; j++)
+		argv[ai++] = words[j];
 	argv[ai++] = "-p";
 	argv[ai++] = prompt;
-	for (j = 0; j < n_extra; j++)
+	for (int j = 0; j < n_extra; j++)
 		argv[ai++] = extra_args[j];
 	argv[ai] = nullptr;
 
 	choice = run_menu(list, argv);
 
 	free(argv);
-	free_names(menu_words, n_menu_words);
+	free_words(words, nwords);
 
 	return choice;
 }
@@ -431,7 +411,7 @@ pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 {
 	char themesdir[TS_PATH_MAX];
 	char **names;
-	size_t n, i;
+	size_t n;
 	Buf list;
 	char *choice;
 
@@ -441,16 +421,16 @@ pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 		die("no themes found under %s", themesdir);
 
 	buf_init(&list);
-	for (i = 0; i < n; i++) {
+	for (size_t i = 0; i < n; i++) {
 		buf_append(&list, names[i], strlen(names[i]));
 		buf_append(&list, "\n", 1);
 	}
 	buf_append(&list, "\0", 1);
 
-	choice = menu_pick(list.data, "Select a theme:", extra_args, n_extra);
+	choice = menu_pick(list.data, "theme ", extra_args, n_extra);
 
 	free(list.data);
-	free_names(names, n);
+	free_words(names, n);
 
 	if (!choice)
 		return;
@@ -459,90 +439,103 @@ pick_and_apply(const char *config_root, char **extra_args, int n_extra)
 	free(choice);
 }
 
-/*
- * `loom wallpaper [image | menu options...]`.
- *
- * Absorbed from the old wallpaper-select script. Two differences worth
- * knowing: the image is copied verbatim rather than run through
- * ImageMagick to force a .jpg name (nothing downstream reads the
- * extension - feh and pywal both sniff the content), and setting the
- * background is left to the wallpaper app's reload command rather than
- * being hardcoded here, so the engine still knows nothing about feh.
- */
+static char *
+pick_wallpaper(const char *dir, const char *theme, char **args, int nargs)
+{
+	Wallpaper *list;
+	size_t n;
+	Buf menu;
+	char *choice, *chosen = nullptr;
+
+	list = wallpaper_list(dir, theme, &n);
+	if (!n)
+		die("no wallpapers found under %s", dir);
+
+	buf_init(&menu);
+	for (size_t i = 0; i < n; i++) {
+		buf_append(&menu, list[i].label, strlen(list[i].label));
+		buf_append(&menu, "\n", 1);
+	}
+	buf_append(&menu, "\0", 1);
+
+	choice = menu_pick(menu.data, "wallpaper ", args, nargs);
+	free(menu.data);
+
+	if (choice) {
+		for (size_t i = 0; i < n && !chosen; i++)
+			if (strcmp(list[i].label, choice) == 0)
+				chosen = estrdup(list[i].path);
+		if (!chosen)
+			warn("no wallpaper named '%s'", choice);
+		free(choice);
+	}
+
+	wallpaper_list_free(list, n);
+	return chosen;
+}
+
 static void
 cmd_wallpaper(const char *config_root, char **args, int nargs)
 {
-	char *current;
-	char *chosen = nullptr;
+	WallpaperConfig wc;
+	char *current, *image;
+
+	if (nargs > 0 && strcmp(args[0], "--current") == 0) {
+		image = wallpaper_current();
+		printf("%s\n", image ? image : "none");
+		free(image);
+		return;
+	}
+
+	wallpaper_config_load(config_root, &wc);
+
+	if (nargs > 0 && strcmp(args[0], "--output") == 0) {
+		if (nargs != 2)
+			argerr("usage: %s wallpaper --output name", get_name());
+		image = wallpaper_current();
+		if (image && wc.output)
+			wallpaper_run(wc.output, image, args[1]);
+		free(image);
+		wallpaper_config_free(&wc);
+		return;
+	}
 
 	current = read_state();
 
 	if (nargs > 0 && args[0][0] != '-') {
 		if (nargs > 1)
-			argerr("usage: %s [--config dir] wallpaper [image | menu options...]",
-			       get_name());
-		chosen = estrdup(args[0]);
-	} else {
-		Wallpaper *list;
-		size_t n, i;
-		Buf menu;
-		char *choice;
-
-		list = wallpaper_list(config_root, current, &n);
-		if (!n)
-			die("no wallpapers found under %s/wallpapers", config_root);
-
-		buf_init(&menu);
-		for (i = 0; i < n; i++) {
-			buf_append(&menu, list[i].label, strlen(list[i].label));
-			buf_append(&menu, "\n", 1);
-		}
-		buf_append(&menu, "\0", 1);
-
-		choice = menu_pick(menu.data, "Select your wallpaper:", args, nargs);
-		free(menu.data);
-
-		if (choice) {
-			for (i = 0; i < n; i++) {
-				if (strcmp(list[i].label, choice) == 0) {
-					chosen = estrdup(list[i].path);
-					break;
-				}
-			}
-			if (!chosen)
-				warn("no wallpaper named '%s'", choice);
-			free(choice);
-		}
-
-		wallpaper_list_free(list, n);
-
-		if (!chosen) { /* dismissed, or typed something that isn't there */
-			free(current);
-			return;
-		}
-	}
-
-	wallpaper_install(chosen);
-	free(chosen);
-
-	/* Re-apply so a wallpaper-derived palette regenerates and the
-	 * wallpaper app's reload puts the new image on the root window. */
-	if (current) {
-		apply_theme(config_root, current);
+			argerr("usage: %s wallpaper [image | menu options...]", get_name());
+		image = estrdup(args[0]);
+	} else if (!(image = pick_wallpaper(wc.dir, current, args, nargs))) {
 		free(current);
-	} else {
-		warn("no theme applied yet; wallpaper installed but nothing re-rendered");
+		wallpaper_config_free(&wc);
+		return;
 	}
+
+	wallpaper_install(image);
+	free(image);
+
+	if ((image = wallpaper_current())) {
+		setenv("LOOM_WALLPAPER", image, 1);
+		if (wc.set)
+			wallpaper_run(wc.set, image, nullptr);
+		free(image);
+	}
+
+	if (current)
+		apply_theme(config_root, current);
+
+	free(current);
+	wallpaper_config_free(&wc);
 }
 
 static void
 module_usage(void)
 {
-	argerr(
-	    "usage: %s module list [type]\n"
-	    "       %s module current [type]\n"
-	    "       %s module set <type> <name>",
-	    get_name(), get_name(), get_name());
+	argerr("usage: %s module list [type]\n"
+	       "       %s module current [type]\n"
+	       "       %s module set <type> <name>",
+	       get_name(), get_name(), get_name());
 }
 
 static void
@@ -550,7 +543,7 @@ cmd_module_list(const char *config_root, char **args, int nargs)
 {
 	char dir[TS_PATH_MAX];
 	char **names;
-	size_t n, i;
+	size_t n;
 
 	if (nargs == 0) {
 		pathf(dir, sizeof(dir), "%s/modules", config_root);
@@ -561,9 +554,9 @@ cmd_module_list(const char *config_root, char **args, int nargs)
 	}
 
 	names = list_subdirs(dir, &n);
-	for (i = 0; i < n; i++)
+	for (size_t i = 0; i < n; i++)
 		printf("%s\n", names[i]);
-	free_names(names, n);
+	free_words(names, n);
 }
 
 static void
@@ -571,39 +564,33 @@ cmd_module_current(const char *config_root, char **args, int nargs)
 {
 	char *current;
 	Theme *t;
-	size_t i;
+	bool found = false;
 
-	current = read_state();
-	if (!current) {
+	if (!(current = read_state())) {
 		printf("none\n");
 		return;
 	}
 
-	t = theme_resolve(config_root, current);
-	if (!t)
+	if (!(t = theme_resolve(config_root, current)))
 		die("current theme '%s' no longer exists", current);
 
-	if (nargs > 0) {
-		bool found = false;
-
-		for (i = 0; i < t->nmodules; i++) {
-			if (strcmp(t->modules[i].type, args[0]) == 0) {
-				printf("%s\n", t->modules[i].name);
-				found = true;
-				break;
-			}
-		}
-		if (!found)
-			printf("none\n");
-	} else {
-		for (i = 0; i < t->nmodules; i++)
+	for (size_t i = 0; i < t->nmodules; i++) {
+		if (nargs == 0) {
 			printf("%s = %s\n", t->modules[i].type, t->modules[i].name);
+		} else if (strcmp(t->modules[i].type, args[0]) == 0) {
+			printf("%s\n", t->modules[i].name);
+			found = true;
+			break;
+		}
 	}
+	if (nargs > 0 && !found)
+		printf("none\n");
 
 	theme_free(t);
 	free(current);
 }
 
+/* Not saved: the next plain apply uses the theme file's preset again. */
 static void
 cmd_module_set(const char *config_root, char **args, int nargs)
 {
@@ -613,12 +600,10 @@ cmd_module_set(const char *config_root, char **args, int nargs)
 	if (nargs != 2)
 		module_usage();
 
-	current = read_state();
-	if (!current)
+	if (!(current = read_state()))
 		die("no theme applied yet; run `%s <name>` first", get_name());
 
-	t = theme_resolve(config_root, current);
-	if (!t)
+	if (!(t = theme_resolve(config_root, current)))
 		die("current theme '%s' no longer exists", current);
 
 	theme_override_module(t, config_root, args[0], args[1]);
@@ -629,10 +614,6 @@ cmd_module_set(const char *config_root, char **args, int nargs)
 	free(current);
 }
 
-/* Dispatches `loom module <list|current|set> [args...]`. Unlike a full
- * theme apply, `set` never touches the state file - it's a one-shot
- * re-render, not a persisted choice; the next plain apply reverts to
- * whatever the current theme's own file says. */
 static void
 cmd_module(const char *config_root, char **args, int nargs)
 {
@@ -652,13 +633,14 @@ cmd_module(const char *config_root, char **args, int nargs)
 int
 main(int argc, char *argv[])
 {
-	char config_root[TS_PATH_MAX];
-	int ai = 1;
+	char config_root[TS_PATH_MAX], path[TS_PATH_MAX];
+	char *wallpaper;
+	int ai;
 
 	set_name(argv[0]);
 
 	config_root_path(config_root, sizeof(config_root));
-	for (; ai < argc; ai++) {
+	for (ai = 1; ai < argc; ai++) {
 		if (strcmp(argv[ai], "--config") == 0 && ai + 1 < argc)
 			pathf(config_root, sizeof(config_root), "%s", argv[++ai]);
 		else if (strcmp(argv[ai], "-f") == 0 || strcmp(argv[ai], "--force") == 0)
@@ -667,6 +649,12 @@ main(int argc, char *argv[])
 			verbose = true;
 		else
 			break;
+	}
+
+	/* for palette generators and reload commands */
+	if ((wallpaper = wallpaper_current())) {
+		setenv("LOOM_WALLPAPER", wallpaper, 1);
+		free(wallpaper);
 	}
 
 	if (ai >= argc) {
@@ -680,15 +668,14 @@ main(int argc, char *argv[])
 	}
 
 	if (strcmp(argv[ai], "--list") == 0) {
-		char themesdir[TS_PATH_MAX];
 		char **names;
-		size_t n, i;
+		size_t n;
 
-		pathf(themesdir, sizeof(themesdir), "%s/themes", config_root);
-		names = list_conf_basenames(themesdir, &n);
-		for (i = 0; i < n; i++)
+		pathf(path, sizeof(path), "%s/themes", config_root);
+		names = list_conf_basenames(path, &n);
+		for (size_t i = 0; i < n; i++)
 			printf("%s\n", names[i]);
-		free_names(names, n);
+		free_words(names, n);
 		return 0;
 	}
 
@@ -710,15 +697,11 @@ main(int argc, char *argv[])
 		return 0;
 	}
 
-	{
-		char path[TS_PATH_MAX];
-
-		pathf(path, sizeof(path), "%s/themes/%s.conf", config_root, argv[ai]);
-		if (access(path, F_OK) == 0)
-			apply_theme(config_root, argv[ai]);
-		else
-			pick_and_apply(config_root, argv + ai, argc - ai);
-	}
+	pathf(path, sizeof(path), "%s/themes/%s.conf", config_root, argv[ai]);
+	if (access(path, F_OK) == 0)
+		apply_theme(config_root, argv[ai]);
+	else
+		pick_and_apply(config_root, argv + ai, argc - ai);
 
 	return 0;
 }

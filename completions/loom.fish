@@ -54,8 +54,13 @@ function __loom_themes
 end
 
 function __loom_wallpapers
-	set -l dir (__loom_config_root)
-	for f in $dir/wallpapers/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff} $dir/wallpapers/*/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff}
+	set -l root (__loom_config_root)
+	set -l dir
+	test -f $root/wallpaper.conf
+	and set dir (string replace -r '^\s*dir\s*=\s*' '' -- (string match -r '^\s*dir\s*=.*' < $root/wallpaper.conf) | string trim)[-1]
+	test -n "$dir"; or set dir $root/wallpapers
+	set dir (string replace -r '^~' $HOME -- $dir)
+	for f in $dir/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff} $dir/*/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff}
 		test -e $f; and echo $f
 	end
 end
@@ -92,9 +97,9 @@ complete -c loom -f -n __loom_is_first_arg -a wallpaper -d command
 complete -c loom -f -n __loom_is_first_arg -a module -d command
 complete -c loom -f -n __loom_is_first_arg -a '(__loom_themes)' -d theme
 
-# wallpaper <image>
-# Offered as full paths so completion works from any directory; the menu's
-# own labels are relative to <config>/wallpapers.
+# wallpaper [image | --output name | --current]
+complete -c loom -f -n '__loom_subcmd_is wallpaper' -l output -d 'set the wallpaper on one output' -r
+complete -c loom -f -n '__loom_subcmd_is wallpaper' -l current -d 'print the current wallpaper'
 complete -c loom -f -n '__loom_subcmd_is wallpaper' -a '(__loom_wallpapers)' -d wallpaper
 complete -c loom -r -n '__loom_subcmd_is wallpaper' -k -a '(__fish_complete_suffix .jpg .jpeg .png .webp .bmp .gif .tif .tiff)' -d image
 

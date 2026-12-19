@@ -21,6 +21,6 @@ void        kv_free(KV *kv);
 /* Sets key to val, overwriting any existing entry. Both are copied. */
 void        kv_set(KV *kv, const char *key, const char *val);
 
-/* Returns the value for key, or NULL if not present. */
+/* Returns the value for key, or nullptr. */
 const char *kv_get(const KV *kv, const char *key);
 

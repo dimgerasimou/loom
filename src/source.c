@@ -11,12 +11,10 @@
 #include "source.h"
 #include "utils.h"
 
-/*
- * Runs path with its stdout on a pipe and returns everything it wrote, or
- * NULL if it failed. "Failed" includes exiting non-zero: a generated
- * palette that couldn't do its job must not be mistaken for one that
- * legitimately had nothing to say.
- */
+static char *run_capture(const char *path);
+static void  parse_kv_text(const char *text, KV *kv, const char *path);
+
+/* Returns what path printed, or nullptr if it failed or exited non-zero. */
 static char *
 run_capture(const char *path)
 {
@@ -106,11 +104,7 @@ parse_kv_text(const char *text, KV *kv, const char *path)
 		if (!*key)
 			continue;
 
-		/* An empty value is almost always a generator that half
-		 * worked (e.g. a shell source that failed, leaving its
-		 * variables unset). It renders as an empty string, which
-		 * for a color or font is just as unusable as a leftover
-		 * macro - so say so loudly here. */
+		/* usually a generator that half worked */
 		if (!*val)
 			warn("%s: '%s' has an empty value", path, key);
 

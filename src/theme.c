@@ -15,15 +15,17 @@
 #include "theme.h"
 #include "utils.h"
 
-/* Merges src into dst, macro-expanding each src value against dst first -
- * so a value can reference (via "@NAME@") any variable already set by an
- * earlier-merged layer, or by an earlier line within src itself, since dst
- * picks up each src entry immediately after expanding it. A reference to a
- * variable defined later (in this file or a later-merged layer) is left
- * as literal "@NAME@" text, same as template_substitute's usual rule -
- * there's no multi-pass resolution. src itself is never modified, so it's
- * safe to call this more than once against the same src - which is what
- * lets a loaded layer be cached and re-merged per app. */
+static void       merge_expanded(KV *dst, const KV *src);
+static KV        *module_source(ModuleRef *m, const char *file);
+static void       module_cache_clear(ModuleRef *m);
+static void       merge_layer(KV *dst, ModuleRef *m, const char *file);
+static bool       is_dir(const char *path);
+static char      *resolve_dir(const char *config_root, const char *type, const char *name);
+static ModuleRef *find_module(Theme *t, const char *type);
+static void       set_module(Theme *t, const char *type, const char *name, char *dir);
+
+/* Expanding against dst as it grows lets a value use anything set before
+ * it, in an earlier layer or an earlier line. */
 static void
 merge_expanded(KV *dst, const KV *src)
 {
@@ -37,12 +39,6 @@ merge_expanded(KV *dst, const KV *src)
 	}
 }
 
-/* Loads dir/file for this module once and remembers the result, so a
- * generated source runs exactly once per apply however many apps consume
- * it. A missing file is cached as NULL - an optional layer that
- * contributes nothing. A file that exists but fails to load is fatal:
- * carrying on would render every app against a variable set that is
- * silently missing whatever that source was supposed to provide. */
 static KV *
 module_source(ModuleRef *m, const char *file)
 {
@@ -89,8 +85,6 @@ module_cache_clear(ModuleRef *m)
 	m->cachecap = 0;
 }
 
-/* Merges dir/file into dst if it exists; a missing optional layer is not
- * an error, it just contributes nothing. */
 static void
 merge_layer(KV *dst, ModuleRef *m, const char *file)
 {
@@ -144,7 +138,7 @@ set_module(Theme *t, const char *type, const char *name, char *dir)
 	if (m) {
 		free(m->name);
 		free(m->dir);
-		module_cache_clear(m); /* the preset changed; its layers are stale */
+		module_cache_clear(m);
 		m->name = estrdup(name);
 		m->dir = dir;
 		return;
@@ -206,7 +200,7 @@ theme_resolve(const char *config_root, const char *name)
 			continue;
 
 		if (strcmp(key, "apps") == 0) {
-			free(t->apps);
+			free_words(t->apps, t->napps);
 			t->apps = split_words(val, &t->napps);
 			continue;
 		}
@@ -221,6 +215,7 @@ theme_resolve(const char *config_root, const char *name)
 	free(text);
 
 	t->overrides = overrides;
+	t->base = kv_create();
 
 	return t;
 }
@@ -240,10 +235,9 @@ theme_free(Theme *t)
 		free(t->modules[i].dir);
 	}
 	free(t->modules);
+	kv_free(t->base);
 	kv_free(t->overrides);
-	for (i = 0; i < t->napps; i++)
-		free(t->apps[i]);
-	free(t->apps);
+	free_words(t->apps, t->napps);
 	free(t);
 }
 
@@ -272,6 +266,7 @@ theme_vars_for_app(Theme *t, const char *app_name)
 	KV *vars = kv_create();
 	size_t i;
 
+	merge_expanded(vars, t->base);
 	for (i = 0; i < t->nmodules; i++) {
 		merge_layer(vars, &t->modules[i], "common");
 		merge_layer(vars, &t->modules[i], app_name);

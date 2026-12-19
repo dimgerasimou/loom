@@ -13,10 +13,10 @@ typedef struct {
 void buf_init(Buf *b);
 void buf_append(Buf *b, const char *s, size_t n);
 
-/* Reads an open fd to EOF into a newly malloc'd, NUL-terminated string. */
+/* Reads fd to EOF into a newly allocated string. */
 char *slurp_fd(int fd);
 
-/* Reads path's whole contents into a newly malloc'd, NUL-terminated
- * string. Returns NULL (after warning) if path can't be opened. */
+/* Reads a whole file into a newly allocated string. Returns nullptr
+ * (after warning) if it can't be opened. */
 [[nodiscard]] char *read_file(const char *path);
 

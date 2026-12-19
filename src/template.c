@@ -11,11 +11,12 @@
 
 static constexpr size_t MACRO_NAME_MAX = 128;
 
-/*
- * If a well-formed "@NAME@" or "@NAME|filters@" starts at text[i], copies
- * NAME into name and the filters (or "") into filters, stores the index of
- * its closing '@' in *end, and returns true.
- */
+static bool scan_macro(const char *text, size_t n, size_t i,
+                       char name[static MACRO_NAME_MAX],
+                       char filters[static MACRO_NAME_MAX], size_t *end);
+
+/* Reads the macro starting at text[i], if there is one; *end is its
+ * closing '@'. */
 static bool
 scan_macro(const char *text, size_t n, size_t i, char name[static MACRO_NAME_MAX],
            char filters[static MACRO_NAME_MAX], size_t *end)
@@ -36,7 +37,6 @@ scan_macro(const char *text, size_t n, size_t i, char name[static MACRO_NAME_MAX
 		                 text[k] == '|' || text[k] == ':' || text[k] == '.'))
 			k++;
 
-	/* empty name, or no closing '@' on this line: not a macro */
 	if (!namelen || k >= n || text[k] != '@' || namelen >= MACRO_NAME_MAX)
 		return false;
 
@@ -88,7 +88,7 @@ template_substitute_check(const char *text, const KV *vars, char **missing)
 		} else if (val) {
 			buf_append(&out, val, strlen(val));
 		} else {
-			buf_append(&out, &text[i], end - i + 1); /* leave "@name@" as-is */
+			buf_append(&out, &text[i], end - i + 1);
 			if (missing && !*missing)
 				*missing = estrdup(name);
 		}

@@ -58,16 +58,20 @@ _loom_complete_themes() {
 	_describe -t themes 'theme' themes
 }
 
-# Offered as full paths so completion works from any directory; the
-# menu's own labels are relative to <config>/wallpapers.
 _loom_complete_wallpapers() {
+	local dir
 	local -a walls
+	dir=$(sed -n 's/^[[:space:]]*dir[[:space:]]*=[[:space:]]*//p' "$config_root/wallpaper.conf" 2>/dev/null | tail -n1)
+	dir=${dir%%[[:space:]]#}
+	[[ -n $dir ]] || dir=$config_root/wallpapers
+	dir=${dir/#\~/$HOME}
 	walls=(
-		"$config_root"/wallpapers/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
-		"$config_root"/wallpapers/*/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
+		"$dir"/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
+		"$dir"/*/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
 	)
 	_alternative \
-		"wallpapers:wallpaper:(${walls[*]})" \
+		'flags:option:((--output\:"set the wallpaper on one output" --current\:"print the current wallpaper"))' \
+		'wallpapers:wallpaper:{compadd "$expl[@]" -f -a walls}' \
 		'files:image:_files -g "*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)"'
 }
 

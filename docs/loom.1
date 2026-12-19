@@ -18,7 +18,12 @@ loom \- portable, config-driven theme switcher
 .RB [ \-\-config
 .IR dir ]
 .B wallpaper
-.RI [ image | "menu options..." ]
+.RI [ image " | "
+.BI \-\-output " name"
+|
+.B \-\-current
+|
+.IR "menu options..." ]
 .br
 .B loom
 .RB [ \-\-config
@@ -114,38 +119,37 @@ Must come before the subcommand.
 
 .TP
 .BI "wallpaper " "[image | menu options...]"
-Install a wallpaper, then re-apply the current theme so a
-wallpaper\-derived module (pywal or similar) regenerates \- and so the
-wallpaper app's reload puts the new image on the root window. Given an
-.I image
-path, that file is used. Given nothing, or only arguments beginning with
-.BR \- ,
-prompt via
+Pick an image with
 .B $MENUCMD
-with the images in
-.IR wallpapers/<current\ theme>/ ,
-passing those arguments through to the menu.
-.IP
-Wallpapers are a plain directory keyed by theme name, not a module: a
-module is a set of variables merged into every app, and an image is
-neither a variable nor per\-app. A theme with no directory of its own \-
-or an empty one \- falls back to every image under
-.IR wallpapers/ ,
-labelled
-.IR <theme>/<file> .
-That fallback is what makes a generated palette work: it derives its
-colors from whatever image it is given, so restricting it to a set of its
-own would be backwards.
-.IP
-The chosen file is copied byte\-for\-byte to
-.I $XDG_STATE_HOME/loom/wallpaper.<ext>
-and
-.I $XDG_STATE_HOME/loom/wallpaper
-is pointed at it. Consumers read the latter: one stable path that does not
-change with the image's format, so nothing needs converting and no
-ImageMagick dependency is implied. Any previously installed
-.I wallpaper.*
-is removed.
+(passing on any options), or take
+.IR image ,
+link it from
+.IR $XDG_STATE_HOME/loom/wallpaper ,
+run the
+.B set
+command of
+.I wallpaper.conf
+and re-apply the current theme. The menu lists the images in
+.IR <dir>/<current\ theme>/ ,
+or, if there are none, every image in
+.I dir
+and its subdirectories.
+
+.TP
+.BI "wallpaper \-\-output " name
+Run the
+.B output
+command of
+.I wallpaper.conf
+for output
+.IR name ,
+to put the current wallpaper on an output that just appeared. Does
+nothing if no wallpaper is set.
+
+.TP
+.B "wallpaper \-\-current"
+Print the current wallpaper, or
+.BR none .
 
 .TP
 .BI "module list " "[type]"
@@ -341,6 +345,35 @@ on a theme variable (see
 picking a different backing file per style without any conditional logic
 in the engine.
 
+.SS Wallpapers
+.I wallpaper.conf
+is a
+.B KEY = value
+file:
+.RS
+.TP
+.B dir
+Where images are picked from
+.RB ( ~/
+expanded). Default:
+.IR wallpapers/ .
+.TP
+.B set
+Shell command that sets
+.B $LOOM_WALLPAPER
+on every output.
+.TP
+.B output
+Shell command that sets
+.B $LOOM_WALLPAPER
+on output
+.BR $LOOM_OUTPUT .
+.RE
+.PP
+Every app's variables include
+.B WALLPAPER
+once one is set.
+
 .SH WHERE TEMPLATES LIVE
 The recommended layout keeps every template under the config directory,
 and has loom write only a small colours file per app, which the app's own
@@ -489,20 +522,27 @@ Name of the last applied theme.
 
 .TP
 .I $XDG_STATE_HOME/loom/wallpaper
-A symlink to the installed
-.IR wallpaper.<ext> ,
-beside it. The stable path everything else reads \- a
-.BR feh (1)
-line in your X startup, a generated palette's input image \- so none of
-them break when the wallpaper's format changes.
+A symlink to the current wallpaper.
 
 .SH ENVIRONMENT
+
+.TP
+.B LOOM_WALLPAPER
+Set by loom to the current wallpaper, for palette generators, reload
+commands and wallpaper commands.
+
+.TP
+.B LOOM_OUTPUT
+Set for the
+.B output
+command of
+.IR wallpaper.conf .
 
 .TP
 .B MENUCMD
 Menu command used for interactive theme and wallpaper selection, split on
 whitespace (default
-.BR menu ).
+.BR "fuzzel \-\-dmenu" ).
 
 .SH EXAMPLES
 
@@ -515,8 +555,8 @@ Re-apply the current theme and reload every app, changed or not:
 .B loom \-f $(loom \-\-current)
 
 .TP
-Pick a new wallpaper and regenerate a pywal-based theme's colors:
-.B loom wallpaper -c -l 10
+Pick a new wallpaper:
+.B loom wallpaper
 
 .TP
 Use a specific image, from anywhere on disk:
@@ -529,10 +569,6 @@ List the presets available for the "style" module type:
 .TP
 Try the "rounded" style against the current theme, without committing to it:
 .B loom module set style rounded
-
-.SH SEE ALSO
-.BR wal (1),
-.BR feh (1)
 
 .SH AUTHOR
 Written by Dimitris Gerasimou.
