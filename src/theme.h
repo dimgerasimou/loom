@@ -6,59 +6,53 @@
 
 #include "kv.h"
 
-/* A loaded module file, kept so a generator runs once per apply.
- * kv is nullptr when the file doesn't exist. */
 typedef struct {
-	char *file;
-	KV   *kv;
-} SourceCache;
-
-/* One selected preset: <config>/modules/<type>/<name>. */
-typedef struct {
-	char *type;
 	char *name;
-	char *dir;
-
-	SourceCache *cache;
-	size_t       ncache;
-	size_t       cachecap;
-} ModuleRef;
+	char *mode; /* "dark" or "light" */
+	KV   *kv;   /* the theme's shared keys, then the variant's own */
+} Variant;
 
 typedef struct {
-	ModuleRef *modules;   /* in the order the theme file lists them */
-	size_t     nmodules;
-	size_t     modulecap;
-	KV        *base;      /* set by loom itself, e.g. WALLPAPER; lowest priority */
-	KV        *overrides; /* the theme's own values; highest priority */
-	char     **apps;      /* "apps =" allowlist, or nullptr for every app */
-	size_t     napps;
+	char    *name;    /* file name */
+	char    *display; /* "name =" in the file, or name */
+	Variant *variants; /* in file order */
+	size_t   nvariants;
 } Theme;
 
+/* Returns the names of the themes in <config>/themes, sorted. */
+char **theme_list(const char *config_root, size_t *out_n);
+
 /*
- * Reads <config>/themes/<name>.conf. A key naming a directory under
- * <config>/modules selects a preset, "apps" is the allowlist, anything
- * else is an override.
+ * Reads <config>/themes/<name>.ini, or runs <config>/themes/<name> if that
+ * is an executable, which must print the same format. Keys before the
+ * first section are shared by every variant; each section is a variant.
  *
- * Returns nullptr if the theme doesn't exist. Dies if a selected preset
- * doesn't.
+ * Returns nullptr if there is no such theme. Dies if it can't be read, a
+ * generator fails, or it has no variants.
  */
-Theme *theme_resolve(const char *config_root, const char *name);
+Theme *theme_load(const char *config_root, const char *name);
 void   theme_free(Theme *t);
 
-/* Selects preset name for type, in memory only. Dies if it doesn't exist. */
-void theme_override_module(Theme *t, const char *config_root,
-                           const char *type, const char *name);
+/* Returns the variant called name, or nullptr. */
+const Variant *theme_variant(const Theme *t, const char *name);
 
-/* Loads every module file the given apps can use. Dies if a generator
- * fails, before anything has been written. */
-void theme_preload(Theme *t, char *const *app_names, size_t napps);
-
-bool theme_allows_app(const Theme *t, const char *app_name);
+bool theme_has_mode(const Theme *t, const char *mode);
 
 /*
- * Returns the variables app_name sees, newly allocated: the base values,
- * then for each module its common file and its app_name file, then the
- * overrides. Later layers win, and a value may use "@NAME@" to refer to
- * anything set before it.
+ * Returns the variant to use for mode: preferred if it exists and has that
+ * mode, else the first variant with that mode, else the first variant.
+ * preferred may be nullptr.
  */
-KV *theme_vars_for_app(Theme *t, const char *app_name);
+const Variant *theme_pick(const Theme *t, const char *mode, const char *preferred);
+
+/*
+ * Returns the colours of v, newly allocated: its own keys with every
+ * reference resolved, then whatever it leaves out derived from bg and fg,
+ * then accent set to the colour named accent (blue if v has no such
+ * colour), then the terminal roles it leaves out. Dies if a required
+ * colour is missing.
+ */
+KV *theme_palette(const Theme *t, const Variant *v, const char *accent);
+
+/* Returns the names in palette that can be an accent, in palette order. */
+char **theme_accents(const KV *palette, size_t *out_n);

@@ -4,11 +4,16 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "buf.h"
 
 #include "utils.h"
 
@@ -19,6 +24,7 @@ static const char *program_name;
 
 static void vmessage(const char *fmt, va_list ap, int saved_errno);
 static void xdg_path(char *buf, size_t bufsz, const char *var, const char *fallback);
+static int  cmp_str(const void *a, const void *b);
 
 static void
 vmessage(const char *fmt, va_list ap, int saved_errno)
@@ -266,4 +272,187 @@ pathf(char *buf, size_t bufsz, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(buf, bufsz, fmt, ap);
 	va_end(ap);
+}
+
+int
+write_file_atomic(const char *path, const char *data, size_t len)
+{
+	char tmp[TS_PATH_MAX + 16];
+	int fd;
+	size_t off = 0;
+
+	if (ensure_parent_dirs(path) < 0)
+		return -1;
+
+	pathf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
+
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) {
+		warn("open(%s):", tmp);
+		return -1;
+	}
+
+	while (off < len) {
+		ssize_t n = write(fd, data + off, len - off);
+
+		if (n < 0) {
+			warn("write(%s):", tmp);
+			close(fd);
+			unlink(tmp);
+			return -1;
+		}
+		off += (size_t)n;
+	}
+	close(fd);
+
+	if (rename(tmp, path) != 0) {
+		warn("rename(%s, %s):", tmp, path);
+		unlink(tmp);
+		return -1;
+	}
+
+	return 0;
+}
+
+bool
+is_dir(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool
+is_executable_file(const char *path)
+{
+	struct stat st;
+
+	return stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0;
+}
+
+bool
+in_path(const char *cmd)
+{
+	const char *path = getenv("PATH");
+	char *copy, *dir, *saveptr;
+	bool found = false;
+
+	if (!path || !*path)
+		return false;
+
+	copy = estrdup(path);
+	for (dir = strtok_r(copy, ":", &saveptr); dir && !found;
+	     dir = strtok_r(nullptr, ":", &saveptr)) {
+		char full[TS_PATH_MAX];
+
+		pathf(full, sizeof(full), "%s/%s", dir, cmd);
+		found = access(full, X_OK) == 0;
+	}
+	free(copy);
+
+	return found;
+}
+
+char *
+run_capture(const char *path)
+{
+	int p[2];
+	pid_t pid;
+	int status;
+	char *out;
+
+	if (pipe(p) < 0) {
+		warn("pipe:");
+		return nullptr;
+	}
+
+	if ((pid = fork()) < 0) {
+		warn("fork:");
+		close(p[0]);
+		close(p[1]);
+		return nullptr;
+	}
+
+	if (pid == 0) {
+		char *argv[] = { (char *)path, nullptr };
+
+		close(p[0]);
+		if (dup2(p[1], STDOUT_FILENO) < 0)
+			_exit(127);
+		close(p[1]);
+		execv(path, argv);
+		_exit(127);
+	}
+
+	close(p[1]);
+	out = slurp_fd(p[0]);
+	close(p[0]);
+
+	if (waitpid(pid, &status, 0) < 0) {
+		warn("waitpid(%s):", path);
+		free(out);
+		return nullptr;
+	}
+
+	if (WIFSIGNALED(status)) {
+		warn("%s was killed by signal %d", path, WTERMSIG(status));
+		free(out);
+		return nullptr;
+	}
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		warn("%s exited with status %d", path,
+		     WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+		free(out);
+		return nullptr;
+	}
+
+	return out;
+}
+
+int
+run_shell(const char *what, const char *cmd)
+{
+	int rc = system(cmd);
+
+	if (rc == -1)
+		warn("%s: could not run '%s':", what, cmd);
+	else if (WIFEXITED(rc) && WEXITSTATUS(rc) != 0)
+		warn("%s: '%s' exited with status %d", what, cmd, WEXITSTATUS(rc));
+	else if (!WIFEXITED(rc))
+		warn("%s: '%s' did not exit normally", what, cmd);
+
+	return rc;
+}
+
+static int
+cmp_str(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+void
+sort_words(char **words, size_t n)
+{
+	if (n > 1)
+		qsort(words, n, sizeof(*words), cmp_str);
+}
+
+void
+push_word(char ***words, size_t *n, size_t *cap, const char *s)
+{
+	if (*n == *cap) {
+		*cap = *cap ? *cap * 2 : 8;
+		*words = erealloc(*words, *cap * sizeof(**words));
+	}
+	(*words)[(*n)++] = estrdup(s);
+}
+
+bool
+word_in(char *const *words, size_t n, const char *s)
+{
+	for (size_t i = 0; i < n; i++)
+		if (strcmp(words[i], s) == 0)
+			return true;
+	return false;
 }

@@ -1,110 +1,83 @@
 # loom(1) completion
 # See LICENSE file for copyright and license details.
 
-function __loom_config_root
-    if set -q XDG_CONFIG_HOME
-        echo "$XDG_CONFIG_HOME/loom"
-    else
-        echo "$HOME/.config/loom"
-    end
-end
-
-function __loom_config_root_arg
-    set -l cmd (commandline -opc)
-    if test (count $cmd) -ge 2; and test "$cmd[2]" = --config; and test (count $cmd) -ge 3
-        echo $cmd[3]
-        return
-    end
-    __loom_config_root
-end
-
-# Tokens after "loom" (and after "--config <dir>", if present).
+# Tokens after "loom", without the options.
 function __loom_args
     set -l cmd (commandline -opc)
     set -e cmd[1]
-    if test (count $cmd) -ge 2; and test "$cmd[1]" = --config
-        set -e cmd[2]
+    while test (count $cmd) -gt 0; and string match -q -- '-*' $cmd[1]
+        if test "$cmd[1]" = --config
+            set -e cmd[1]
+        end
         set -e cmd[1]
     end
     printf '%s\n' $cmd
 end
 
-function __loom_is_first_arg
+function __loom_list
+    set -l cmd (commandline -opc)
+    set -l opts
+    if set -l i (contains -i -- --config $cmd); and test (count $cmd) -gt $i
+        set opts --config $cmd[(math $i + 1)]
+    end
+    loom $opts list $argv 2>/dev/null
+end
+
+function __loom_none
     test (count (__loom_args)) -eq 0
 end
 
-function __loom_subcmd_is
-    set -l tokens (__loom_args)
-    test (count $tokens) -ge 1; and test "$tokens[1]" = "$argv[1]"
+function __loom_cmd
+    set -l a (__loom_args)
+    test (count $a) -ge 1; and contains -- $a[1] $argv
 end
 
-# Tokens after "module".
-function __loom_module_args
-    set -l tokens (__loom_args)
-    set -e tokens[1]
-    printf '%s\n' $tokens
+function __loom_last
+    set -l a (__loom_args)
+    test (count $a) -ge 1; and test "$a[-1]" = $argv[1]
 end
 
-function __loom_themes
-    set -l dir (__loom_config_root_arg)/themes
-    for f in $dir/*.conf
-        test -e $f; or continue
-        basename $f .conf
-    end
+function __loom_nth
+    set -l a (__loom_args)
+    test (count $a) -eq $argv[1]
 end
 
-function __loom_wallpapers
-	set -l root (__loom_config_root)
-	set -l dir
-	test -f $root/wallpaper.conf
-	and set dir (string replace -r '^\s*dir\s*=\s*' '' -- (string match -r '^\s*dir\s*=.*' < $root/wallpaper.conf) | string trim)[-1]
-	test -n "$dir"; or set dir $root/wallpapers
-	set dir (string replace -r '^~' $HOME -- $dir)
-	for f in $dir/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff} $dir/*/*.{jpg,jpeg,png,webp,bmp,gif,tif,tiff}
-		test -e $f; and echo $f
-	end
-end
+complete -c loom -f
+complete -c loom -s f -l force -d 'write every file and run every reload'
+complete -c loom -s v -l verbose -d 'print what is written, skipped or unchanged'
+complete -c loom -l config -r -a '(__fish_complete_directories)' -d 'use another config directory'
+complete -c loom -s h -l help -d 'print help'
+complete -c loom -l version -d 'print the version'
 
-function __loom_module_types
-    set -l dir (__loom_config_root_arg)/modules
-    for d in $dir/*/
-        basename $d
-    end
-end
+complete -c loom -n __loom_none -a theme -d 'pick a theme'
+complete -c loom -n __loom_none -a variant -d 'pick a variant'
+complete -c loom -n __loom_none -a mode -d 'switch between dark and light'
+complete -c loom -n __loom_none -a accent -d 'pick the accent'
+complete -c loom -n __loom_none -a wallpaper -d 'pick or set a wallpaper'
+complete -c loom -n __loom_none -a apply -d 'render everything again'
+complete -c loom -n __loom_none -a reset -d 'go back to config.ini'
+complete -c loom -n __loom_none -a set -d 'set a variable'
+complete -c loom -n __loom_none -a get -d 'print one variable'
+complete -c loom -n __loom_none -a status -d 'print the current choices'
+complete -c loom -n __loom_none -a preview -d 'show a palette'
+complete -c loom -n __loom_none -a list -d 'print themes, variants, accents...'
 
-function __loom_module_presets
-    set -l tokens (__loom_module_args)
-    set -l type $tokens[2]
-    set -l dir (__loom_config_root_arg)/modules/$type
-    for d in $dir/*/
-        basename $d
-    end
-end
+set -l setters theme variant mode accent
+complete -c loom -n "__loom_cmd $setters" -a "$setters"
+complete -c loom -n "__loom_cmd $setters; and __loom_last theme" -a '(__loom_list themes)'
+complete -c loom -n "__loom_cmd $setters; and __loom_last variant" -a '(__loom_list variants)'
+complete -c loom -n "__loom_cmd $setters; and __loom_last mode" -a 'dark light toggle'
+complete -c loom -n "__loom_cmd $setters; and __loom_last accent" -a '(__loom_list accents)'
 
-# --config <dir> (leave default path completion in place for its value)
-complete -c loom -n __loom_is_first_arg -l config -d option -r
+complete -c loom -n '__loom_cmd wallpaper; and __loom_nth 1' -a '--output --current'
+complete -c loom -n '__loom_cmd wallpaper; and __loom_nth 1' -a '(__loom_list wallpapers)'
+complete -c loom -n '__loom_cmd wallpaper; and __loom_nth 1' -F
 
-# top-level flags and subcommands / theme names
-# (fish's pager groups candidates that share a description, so options,
-# commands, and themes each use one label to stay visually separated
-# instead of a per-flag description.)
-complete -c loom -f -n __loom_is_first_arg -s h -l help -d option
-complete -c loom -f -n __loom_is_first_arg -s f -l force -d 'rewrite and reload every app'
-complete -c loom -f -n __loom_is_first_arg -s v -l verbose -d 'print what is written or skipped'
-complete -c loom -f -n __loom_is_first_arg -l list -d option
-complete -c loom -f -n __loom_is_first_arg -l current -d option
-complete -c loom -f -n __loom_is_first_arg -a wallpaper -d command
-complete -c loom -f -n __loom_is_first_arg -a module -d command
-complete -c loom -f -n __loom_is_first_arg -a '(__loom_themes)' -d theme
-
-# wallpaper [image | --output name | --current]
-complete -c loom -f -n '__loom_subcmd_is wallpaper' -l output -d 'set the wallpaper on one output' -r
-complete -c loom -f -n '__loom_subcmd_is wallpaper' -l current -d 'print the current wallpaper'
-complete -c loom -f -n '__loom_subcmd_is wallpaper' -a '(__loom_wallpapers)' -d wallpaper
-complete -c loom -r -n '__loom_subcmd_is wallpaper' -k -a '(__fish_complete_suffix .jpg .jpeg .png .webp .bmp .gif .tif .tiff)' -d image
-
-# module list|current|set
-complete -c loom -f -n '__loom_subcmd_is module; and test (count (__loom_module_args)) -eq 0' -a 'list current set' -d command
-complete -c loom -f -n '__loom_subcmd_is module; and contains -- (__loom_module_args)[1] list current; and test (count (__loom_module_args)) -eq 1' -a '(__loom_module_types)' -d type
-complete -c loom -f -n '__loom_subcmd_is module; and test (__loom_module_args)[1] = set; and test (count (__loom_module_args)) -eq 1' -a '(__loom_module_types)' -d type
-complete -c loom -f -n '__loom_subcmd_is module; and test (__loom_module_args)[1] = set; and test (count (__loom_module_args)) -eq 2' -a '(__loom_module_presets)' -d preset
+complete -c loom -n '__loom_cmd set; and __loom_nth 1' -a '--all --dark --light'
+complete -c loom -n '__loom_cmd set; and __loom_nth 1' -a '(__loom_list vars)'
+complete -c loom -n '__loom_cmd set; and __loom_nth 2; and string match -q -- "-*" (__loom_args)[2]' -a '(__loom_list vars)'
+complete -c loom -n '__loom_cmd status; and __loom_nth 1' -a --json
+complete -c loom -n '__loom_cmd preview; and __loom_nth 1' -a '(__loom_list themes)'
+complete -c loom -n '__loom_cmd preview; and __loom_nth 2' -a '(__loom_list variants (__loom_args)[2])'
+complete -c loom -n '__loom_cmd list; and __loom_nth 1' -a 'themes variants modes accents apps wallpapers vars'
+complete -c loom -n '__loom_cmd list; and __loom_nth 2; and __loom_last variants' -a '(__loom_list themes)'

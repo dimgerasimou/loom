@@ -14,6 +14,8 @@ static constexpr size_t MACRO_NAME_MAX = 128;
 static bool scan_macro(const char *text, size_t n, size_t i,
                        char name[static MACRO_NAME_MAX],
                        char filters[static MACRO_NAME_MAX], size_t *end);
+static bool has_macro(const char *text);
+static char *expand(const char *text, const KV *vars, bool lazy, char **missing);
 
 /* Reads the macro starting at text[i], if there is one; *end is its
  * closing '@'. */
@@ -53,8 +55,19 @@ scan_macro(const char *text, size_t n, size_t i, char name[static MACRO_NAME_MAX
 	return true;
 }
 
-char *
-template_substitute_check(const char *text, const KV *vars, char **missing)
+static bool
+has_macro(const char *text)
+{
+	char *name = template_find_macro(text);
+
+	free(name);
+	return name != nullptr;
+}
+
+/* lazy leaves a macro alone, instead of failing, when its variable is not
+ * set, is not resolved itself yet, or fails a filter. */
+static char *
+expand(const char *text, const KV *vars, bool lazy, char **missing)
 {
 	Buf out;
 	size_t i, n;
@@ -78,13 +91,21 @@ template_substitute_check(const char *text, const KV *vars, char **missing)
 		}
 
 		val = kv_get(vars, name);
+		if (val && lazy && has_macro(val))
+			val = nullptr;
+
 		if (val && *filters) {
 			char *err, *filtered = color_filter(val, filters, vars, &err);
 
-			if (!filtered)
+			if (filtered) {
+				buf_append(&out, filtered, strlen(filtered));
+				free(filtered);
+			} else if (lazy) {
+				buf_append(&out, &text[i], end - i + 1);
+				free(err);
+			} else {
 				die("@%s|%s@: %s; nothing was changed", name, filters, err);
-			buf_append(&out, filtered, strlen(filtered));
-			free(filtered);
+			}
 		} else if (val) {
 			buf_append(&out, val, strlen(val));
 		} else {
@@ -101,9 +122,41 @@ template_substitute_check(const char *text, const KV *vars, char **missing)
 }
 
 char *
+template_substitute_check(const char *text, const KV *vars, char **missing)
+{
+	return expand(text, vars, false, missing);
+}
+
+char *
 template_substitute(const char *text, const KV *vars)
 {
-	return template_substitute_check(text, vars, nullptr);
+	return expand(text, vars, false, nullptr);
+}
+
+void
+template_resolve(KV *vars)
+{
+	bool changed = true;
+
+	/* each pass resolves at least one more level of references */
+	for (size_t pass = 0; changed && pass <= vars->len; pass++) {
+		changed = false;
+		for (size_t i = 0; i < vars->len; i++) {
+			char *val;
+
+			if (!has_macro(vars->items[i].val))
+				continue;
+
+			val = expand(vars->items[i].val, vars, true, nullptr);
+			if (strcmp(val, vars->items[i].val) != 0) {
+				free(vars->items[i].val);
+				vars->items[i].val = val;
+				changed = true;
+			} else {
+				free(val);
+			}
+		}
+	}
 }
 
 char *

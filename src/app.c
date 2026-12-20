@@ -2,41 +2,220 @@
 
 #define _POSIX_C_SOURCE 200809L
 
-#include <fcntl.h>
-#include <linux/limits.h>
-#include <stdio.h>
+#include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "app.h"
 #include "buf.h"
+#include "ini.h"
 #include "template.h"
 #include "utils.h"
 
-static bool  parse_bool(const char *s, bool fallback);
+static constexpr char APP_INI[] = "app.ini";
+
+static bool  parse_bool(const char *s, bool fallback, const char *app);
+static bool  skipped_name(const char *name);
+static void  collect(const char *dir, const char *rel, char ***out, size_t *n, size_t *cap);
 static char *substitute_strict(const char *text, const KV *vars, const char *app,
                                const char *what);
-[[nodiscard]] static int write_file_atomic(const char *path, const char *data,
-                                           size_t len);
-static bool  in_path(const char *cmd);
+static bool  installed(const App *a, const char *dir);
 static bool  same_content(const char *path, const char *content);
 
 static bool
-parse_bool(const char *s, bool fallback)
+parse_bool(const char *s, bool fallback, const char *app)
 {
 	if (!strcasecmp(s, "yes") || !strcasecmp(s, "true") || !strcasecmp(s, "1"))
 		return true;
 	if (!strcasecmp(s, "no") || !strcasecmp(s, "false") || !strcasecmp(s, "0"))
 		return false;
 
-	warn("unrecognized boolean value '%s', ignoring", s);
+	warn("app '%s': '%s' is not yes or no; ignoring it", app, s);
 	return fallback;
 }
 
+/* Editor leftovers must never end up in a live config. */
+static bool
+skipped_name(const char *name)
+{
+	size_t len = strlen(name);
+
+	return name[0] == '.' || name[len - 1] == '~' ||
+	       (len > 4 && strcmp(name + len - 4, ".swp") == 0);
+}
+
+static void
+collect(const char *dir, const char *rel, char ***out, size_t *n, size_t *cap)
+{
+	char path[TS_PATH_MAX];
+	struct dirent *de;
+	DIR *d;
+
+	pathf(path, sizeof(path), "%s%s%s", dir, *rel ? "/" : "", rel);
+	if (!(d = opendir(path)))
+		return;
+
+	while ((de = readdir(d))) {
+		char sub[TS_PATH_MAX], full[TS_PATH_MAX];
+		struct stat st;
+
+		if (skipped_name(de->d_name))
+			continue;
+		if (!*rel && strcmp(de->d_name, APP_INI) == 0)
+			continue;
+
+		pathf(sub, sizeof(sub), "%s%s%s", rel, *rel ? "/" : "", de->d_name);
+		pathf(full, sizeof(full), "%s/%s", dir, sub);
+		if (stat(full, &st) != 0)
+			continue;
+
+		if (S_ISDIR(st.st_mode))
+			collect(dir, sub, out, n, cap);
+		else if (S_ISREG(st.st_mode))
+			push_word(out, n, cap, sub);
+	}
+	closedir(d);
+}
+
+char **
+app_list(const char *config_root, size_t *out_n)
+{
+	char dir[TS_PATH_MAX];
+	char **names = nullptr;
+	size_t n = 0, cap = 0;
+	struct dirent *de;
+	DIR *d;
+
+	*out_n = 0;
+	pathf(dir, sizeof(dir), "%s/apps", config_root);
+	if (!(d = opendir(dir)))
+		return nullptr;
+
+	while ((de = readdir(d))) {
+		char path[TS_PATH_MAX];
+
+		if (de->d_name[0] == '.')
+			continue;
+		pathf(path, sizeof(path), "%s/%s", dir, de->d_name);
+		if (is_dir(path))
+			push_word(&names, &n, &cap, de->d_name);
+	}
+	closedir(d);
+
+	sort_words(names, n);
+	*out_n = n;
+	return names;
+}
+
+App *
+app_load(const char *config_root, const char *name)
+{
+	char dir[TS_PATH_MAX], path[TS_PATH_MAX];
+	char **rels = nullptr;
+	size_t nrels = 0, cap = 0;
+	const char *v;
+	KV *files;
+	Ini *ini;
+	App *a;
+
+	pathf(dir, sizeof(dir), "%s/apps/%s", config_root, name);
+	if (!*name || strchr(name, '/') || !is_dir(dir))
+		return nullptr;
+
+	pathf(path, sizeof(path), "%s/%s", dir, APP_INI);
+	ini = ini_load(path);
+
+	a = ecalloc(1, sizeof(App));
+	a->name = estrdup(name);
+	a->enabled = true;
+
+	for (size_t i = 0; i < ini->len; i++) {
+		const char *sec = ini->sections[i].name;
+
+		if (*sec && strcmp(sec, "files") != 0)
+			warn("%s: ignoring unknown section [%s]", path, sec);
+	}
+
+	if ((v = ini_get(ini, "", "enabled")))
+		a->enabled = parse_bool(v, true, name);
+	if ((v = ini_get(ini, "", "reload")) && *v)
+		a->reload = estrdup(v);
+	if ((v = ini_get(ini, "", "requires")))
+		a->requires = split_words(v, &a->nrequires);
+	if ((v = ini_get(ini, "", "dir")) && *v) {
+		a->dir = estrdup(v);
+	} else {
+		pathf(path, sizeof(path), "~/.config/%s", name);
+		a->dir = estrdup(path);
+	}
+
+	if (ini_section(ini, "")) {
+		const KV *top = ini_section(ini, "");
+		static const char *const known[] = { "enabled", "reload", "requires", "dir" };
+
+		for (size_t i = 0; i < top->len; i++) {
+			bool ok = false;
+
+			for (size_t j = 0; j < sizeof(known) / sizeof(known[0]); j++)
+				ok = ok || strcmp(top->items[i].key, known[j]) == 0;
+			if (!ok)
+				warn("app '%s': ignoring unknown key '%s'", name, top->items[i].key);
+		}
+	}
+
+	collect(dir, "", &rels, &nrels, &cap);
+	sort_words(rels, nrels);
+
+	files = ini_section(ini, "files");
+	a->files = nrels ? ecalloc(nrels, sizeof(*a->files)) : nullptr;
+	for (size_t i = 0; i < nrels; i++) {
+		const char *target = files ? kv_get(files, rels[i]) : nullptr;
+
+		pathf(path, sizeof(path), "%s/%s", dir, rels[i]);
+		a->files[i].src = estrdup(path);
+		if (target && *target) {
+			a->files[i].target = estrdup(target);
+		} else {
+			pathf(path, sizeof(path), "%s/%s", a->dir, rels[i]);
+			a->files[i].target = estrdup(path);
+		}
+	}
+	a->nfiles = nrels;
+
+	for (size_t i = 0; files && i < files->len; i++)
+		if (!word_in(rels, nrels, files->items[i].key))
+			warn("app '%s': [files] names '%s', which is not in %s",
+			     name, files->items[i].key, dir);
+
+	free_words(rels, nrels);
+	ini_free(ini);
+
+	return a;
+}
+
+void
+app_free(App *a)
+{
+	if (!a)
+		return;
+
+	free(a->name);
+	free(a->dir);
+	free(a->reload);
+	free_words(a->requires, a->nrequires);
+	for (size_t i = 0; i < a->nfiles; i++) {
+		free(a->files[i].src);
+		free(a->files[i].target);
+	}
+	free(a->files);
+	free(a);
+}
+
 /* A macro can survive two ways: the template names a variable nobody
- * sets, or a module value refers to one set later. */
+ * sets, or a variable refers to one that can't be resolved. */
 static char *
 substitute_strict(const char *text, const KV *vars, const char *app,
                   const char *what)
@@ -46,172 +225,28 @@ substitute_strict(const char *text, const KV *vars, const char *app,
 	char *leftover;
 
 	if (missing)
-		die("%s: %s references @%s@, which no selected module defines; "
-		    "nothing was changed", app, what, missing);
+		die("%s: %s uses @%s@, which is not set; nothing was changed",
+		    app, what, missing);
 
-	leftover = template_find_macro(out);
-	if (leftover)
-		die("%s: %s still contains @%s@ after substitution (a module value "
-		    "references a variable defined later); nothing was changed",
-		    app, what, leftover);
+	if ((leftover = template_find_macro(out)))
+		die("%s: %s still has @%s@ after substitution: a variable refers to "
+		    "one that is not set, refers back to itself, or fails a filter; "
+		    "nothing was changed", app, what, leftover);
 
 	return out;
 }
 
-[[nodiscard]] static int
-write_file_atomic(const char *path, const char *data, size_t len)
-{
-	char tmp[TS_PATH_MAX + 16];
-	int fd;
-	size_t off = 0;
-
-	if (ensure_parent_dirs(path) < 0)
-		return -1;
-
-	pathf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
-
-	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		warn("open(%s):", tmp);
-		return -1;
-	}
-
-	while (off < len) {
-		ssize_t n = write(fd, data + off, len - off);
-
-		if (n < 0) {
-			warn("write(%s):", tmp);
-			close(fd);
-			unlink(tmp);
-			return -1;
-		}
-		off += (size_t)n;
-	}
-	close(fd);
-
-	if (rename(tmp, path) != 0) {
-		warn("rename(%s, %s):", tmp, path);
-		unlink(tmp);
-		return -1;
-	}
-
-	return 0;
-}
-
-App *
-app_parse(const char *path, const char *name)
-{
-	char *text, *copy, *line, *saveptr;
-	App *a;
-	AppFile *cur = nullptr;
-
-	text = read_file(path);
-	if (!text)
-		return nullptr;
-
-	a = ecalloc(1, sizeof(App));
-	a->name = estrdup(name);
-	a->enabled = true;
-
-	copy = estrdup(text);
-	for (line = strtok_r(copy, "\n", &saveptr); line;
-	     line = strtok_r(nullptr, "\n", &saveptr)) {
-		char *key, *val, *eq;
-
-		key = strtrim(line);
-		if (!*key || *key == '#')
-			continue;
-
-		if (strcmp(key, "[file]") == 0) {
-			if (a->nfiles == a->filecap) {
-				a->filecap = a->filecap ? a->filecap * 2 : 4;
-				a->files = erealloc(a->files, a->filecap * sizeof(*a->files));
-			}
-			cur = &a->files[a->nfiles++];
-			memset(cur, 0, sizeof(*cur));
-			continue;
-		}
-
-		eq = strchr(key, '=');
-		if (!eq) {
-			warn("app '%s': ignoring malformed line: %s", name, key);
-			continue;
-		}
-		*eq = '\0';
-		val = strtrim(eq + 1);
-		key = strtrim(key);
-		if (!*key)
-			continue;
-
-		if (strcmp(key, "enabled") == 0) {
-			a->enabled = parse_bool(val, a->enabled);
-		} else if (strcmp(key, "requires") == 0) {
-			free_words(a->requires, a->nrequires);
-			a->requires = split_words(val, &a->nrequires);
-		} else if (strcmp(key, "reload") == 0) {
-			free(a->reload);
-			a->reload = estrdup(val);
-		} else if (cur && strcmp(key, "template") == 0) {
-			free(cur->tmpl);
-			cur->tmpl = estrdup(val);
-		} else if (cur && strcmp(key, "target") == 0) {
-			free(cur->target);
-			cur->target = estrdup(val);
-		} else {
-			warn("app '%s': ignoring unknown key '%s'", name, key);
-		}
-	}
-	free(copy);
-	free(text);
-
-	return a;
-}
-
-void
-app_free(App *a)
-{
-	size_t i;
-
-	if (!a)
-		return;
-
-	free(a->name);
-	free(a->reload);
-	free_words(a->requires, a->nrequires);
-	for (i = 0; i < a->nfiles; i++) {
-		free(a->files[i].tmpl);
-		free(a->files[i].target);
-	}
-	free(a->files);
-	free(a);
-}
-
 static bool
-in_path(const char *cmd)
+installed(const App *a, const char *dir)
 {
-	const char *path = getenv("PATH");
-	char *copy, *dir, *saveptr;
-	bool found = false;
-
-	if (!path || !*path)
-		return false;
-
-	copy = estrdup(path);
-	for (dir = strtok_r(copy, ":", &saveptr); dir && !found;
-	     dir = strtok_r(nullptr, ":", &saveptr)) {
-		char full[TS_PATH_MAX];
-
-		pathf(full, sizeof(full), "%s/%s", dir, cmd);
-		found = access(full, X_OK) == 0;
+	if (!a->nrequires) {
+		if (!is_dir(dir)) {
+			vinfo("%s: %s doesn't exist, skipping", a->name, dir);
+			return false;
+		}
+		return true;
 	}
-	free(copy);
 
-	return found;
-}
-
-bool
-app_installed(const App *a)
-{
 	for (size_t i = 0; i < a->nrequires; i++) {
 		const char *req = a->requires[i];
 		bool found;
@@ -234,87 +269,50 @@ app_installed(const App *a)
 	return true;
 }
 
-void
-rendered_free(Rendered *r)
-{
-	size_t i;
-
-	if (!r)
-		return;
-
-	free(r->name);
-	free(r->reload);
-	for (i = 0; i < r->nfiles; i++) {
-		free(r->files[i].target);
-		free(r->files[i].content);
-	}
-	free(r->files);
-	free(r);
-}
-
 Rendered *
-app_render(const App *a, const KV *vars, const char *config_root)
+app_render(const App *a, const KV *vars)
 {
+	char *dir, *expanded;
 	Rendered *r;
-	size_t i;
 
 	if (!a->enabled) {
 		vinfo("%s: disabled, skipping", a->name);
 		return nullptr;
 	}
 
+	dir = substitute_strict(a->dir, vars, a->name, "dir");
+	expanded = expand_home(dir);
+	free(dir);
+	if (!installed(a, expanded)) {
+		free(expanded);
+		return nullptr;
+	}
+	free(expanded);
+
 	r = ecalloc(1, sizeof(Rendered));
 	r->name = estrdup(a->name);
 	if (a->nfiles)
 		r->files = ecalloc(a->nfiles, sizeof(*r->files));
 
-	for (i = 0; i < a->nfiles; i++) {
-		char *tmpl_path, *target_path;
-		char resolved_tmpl[TS_PATH_MAX];
-		char *content;
+	for (size_t i = 0; i < a->nfiles; i++) {
+		char *content, *target;
 
-		if (!a->files[i].tmpl || !a->files[i].target) {
-			warn("%s: file entry #%zu missing template/target, skipping",
-			     a->name, i + 1);
-			continue;
-		}
+		if (!(content = read_file(a->files[i].src)))
+			die("%s: could not read %s; nothing was changed", a->name,
+			    a->files[i].src);
 
-		tmpl_path = substitute_strict(a->files[i].tmpl, vars, a->name,
-		                              "template path");
-		target_path = substitute_strict(a->files[i].target, vars, a->name,
-		                                "target path");
-
-		if (tmpl_path[0] == '/' || tmpl_path[0] == '~') {
-			char *tmpl_expanded = expand_home(tmpl_path);
-
-			pathf(resolved_tmpl, sizeof(resolved_tmpl), "%s", tmpl_expanded);
-			free(tmpl_expanded);
-		} else {
-			pathf(resolved_tmpl, sizeof(resolved_tmpl), "%s/%s",
-			      config_root, tmpl_path);
-		}
-
-		content = read_file(resolved_tmpl);
-		if (!content) {
-			warn("%s: could not read template %s", a->name, resolved_tmpl);
-			free(tmpl_path);
-			free(target_path);
-			continue;
-		}
-
-		r->files[r->nfiles].target = expand_home(target_path);
+		target = substitute_strict(a->files[i].target, vars, a->name, "a target");
+		r->files[r->nfiles].target = expand_home(target);
 		r->files[r->nfiles].content =
-		    substitute_strict(content, vars, a->name, resolved_tmpl);
+		    substitute_strict(content, vars, a->name, a->files[i].src);
 		r->nfiles++;
 
+		free(target);
 		free(content);
-		free(tmpl_path);
-		free(target_path);
 	}
 
-	if (a->reload && *a->reload)
-		r->reload = substitute_strict(a->reload, vars, a->name,
-		                              "reload command");
+	if (a->reload)
+		r->reload = substitute_strict(a->reload, vars, a->name, "reload");
 
 	return r;
 }
@@ -335,10 +333,10 @@ same_content(const char *path, const char *content)
 	return same;
 }
 
-void
+bool
 app_commit(const Rendered *r)
 {
-	bool changed = r->nfiles == 0;
+	bool changed = false;
 
 	for (size_t i = 0; i < r->nfiles; i++) {
 		const RenderedFile *f = &r->files[i];
@@ -350,16 +348,29 @@ app_commit(const Rendered *r)
 
 		changed = true;
 		if (write_file_atomic(f->target, f->content, strlen(f->content)) != 0)
-			warn("%s: failed to write %s", r->name, f->target);
+			warn("%s: could not write %s", r->name, f->target);
 		else
 			vinfo("%s: wrote %s", r->name, f->target);
 	}
 
-	if (!changed || !r->reload || !*r->reload)
+	if (changed && r->reload)
+		run_shell(r->name, r->reload);
+
+	return changed;
+}
+
+void
+rendered_free(Rendered *r)
+{
+	if (!r)
 		return;
 
-	int rc = system(r->reload);
-
-	if (rc != 0)
-		warn("%s: reload command exited with status %d", r->name, rc);
+	free(r->name);
+	free(r->reload);
+	for (size_t i = 0; i < r->nfiles; i++) {
+		free(r->files[i].target);
+		free(r->files[i].content);
+	}
+	free(r->files);
+	free(r);
 }

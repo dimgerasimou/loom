@@ -11,15 +11,10 @@
 #include "color.h"
 #include "utils.h"
 
-typedef struct {
-	double r, g, b, a;
-} Color;
-
 static bool         is_format(const char *name);
-static bool         parse_color(const char *s, Color *c);
 static bool         parse_unit(const char *s, double *out);
+static bool         unit_arg(const char *arg, const KV *vars, double *out);
 static unsigned int channel(double v);
-static void         mix(Color *c, const Color *with, double amount);
 static char        *format(const Color *c, const char *name);
 static char        *errorf(const char *fmt, ...);
 
@@ -36,8 +31,8 @@ is_format(const char *name)
 	return false;
 }
 
-static bool
-parse_color(const char *s, Color *c)
+bool
+color_parse(const char *s, Color *c)
 {
 	unsigned int v[4] = { 0, 0, 0, 255 };
 	size_t len, i;
@@ -82,6 +77,17 @@ parse_unit(const char *s, double *out)
 	return true;
 }
 
+static bool
+unit_arg(const char *arg, const KV *vars, double *out)
+{
+	const char *val;
+
+	if (parse_unit(arg, out))
+		return true;
+
+	return arg && vars && (val = kv_get(vars, arg)) && parse_unit(val, out);
+}
+
 static unsigned int
 channel(double v)
 {
@@ -92,8 +98,8 @@ channel(double v)
 	return (unsigned int)(v + 0.5);
 }
 
-static void
-mix(Color *c, const Color *with, double amount)
+void
+color_mix(Color *c, const Color *with, double amount)
 {
 	c->r += (with->r - c->r) * amount;
 	c->g += (with->g - c->g) * amount;
@@ -125,6 +131,12 @@ format(const Color *c, const char *name)
 	return estrdup(buf);
 }
 
+char *
+color_hex(const Color *c)
+{
+	return format(c, c->a < 1.0 ? "hexa" : "hex");
+}
+
 static char *
 errorf(const char *fmt, ...)
 {
@@ -148,7 +160,7 @@ color_filter(const char *value, const char *filters, const KV *vars,
 
 	*err = nullptr;
 
-	if (!parse_color(value, &c)) {
+	if (!color_parse(value, &c)) {
 		*err = errorf("'%s' is not a colour", value);
 		return nullptr;
 	}
@@ -165,13 +177,13 @@ color_filter(const char *value, const char *filters, const KV *vars,
 		if (out) {
 			*err = errorf("'%s' comes after a format; a format must be last", tok);
 		} else if (strcmp(tok, "alpha") == 0) {
-			if (!parse_unit(arg, &c.a))
-				*err = errorf("alpha needs a value from 0 to 1");
+			if (!unit_arg(arg, vars, &c.a))
+				*err = errorf("alpha needs a value from 0 to 1, or a variable that holds one");
 		} else if (strcmp(tok, "darken") == 0 || strcmp(tok, "lighten") == 0) {
-			if (parse_unit(arg, &amount))
-				mix(&c, tok[0] == 'd' ? &black : &white, amount);
+			if (unit_arg(arg, vars, &amount))
+				color_mix(&c, tok[0] == 'd' ? &black : &white, amount);
 			else
-				*err = errorf("%s needs a value from 0 to 1", tok);
+				*err = errorf("%s needs a value from 0 to 1, or a variable that holds one", tok);
 		} else if (strcmp(tok, "mix") == 0) {
 			char *other = arg, *amt = arg ? strchr(arg, ':') : nullptr;
 			const char *otherval;
@@ -179,17 +191,17 @@ color_filter(const char *value, const char *filters, const KV *vars,
 
 			if (amt)
 				*amt++ = '\0';
-			if (!other || !parse_unit(amt, &amount))
-				*err = errorf("mix needs a variable and a value from 0 to 1, e.g. mix:BG:0.2");
+			if (!other || !unit_arg(amt, vars, &amount))
+				*err = errorf("mix needs a variable and a value from 0 to 1, e.g. mix:bg:0.2");
 			else if (!(otherval = kv_get(vars, other)))
 				*err = errorf("mix: %s is not set", other);
-			else if (!parse_color(otherval, &with))
+			else if (!color_parse(otherval, &with))
 				*err = errorf("mix: %s ('%s') is not a colour", other, otherval);
 			else
-				mix(&c, &with, amount);
+				color_mix(&c, &with, amount);
 		} else if (!is_format(tok)) {
 			*err = errorf("unknown filter '%s'", tok);
-		} else if (arg && !parse_unit(arg, &c.a)) {
+		} else if (arg && !unit_arg(arg, vars, &c.a)) {
 			*err = errorf("%s: alpha needs a value from 0 to 1", tok);
 		} else {
 			out = format(&c, tok);
@@ -203,7 +215,7 @@ color_filter(const char *value, const char *filters, const KV *vars,
 	}
 
 	if (!out)
-		out = format(&c, c.a < 1.0 ? "hexa" : "hex");
+		out = color_hex(&c);
 
 	return out;
 }

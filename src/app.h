@@ -7,19 +7,23 @@
 #include "kv.h"
 
 typedef struct {
-	char *tmpl;
-	char *target;
+	char *src;    /* the template */
+	char *target; /* where it is written, before substitution */
 } AppFile;
 
+/*
+ * <config>/apps/<name>/: every file in it is a template, rendered to the
+ * same path under dir. app.ini, if present, is the app's settings.
+ */
 typedef struct {
 	char    *name;
 	bool     enabled;
+	char    *dir;      /* ~/.config/<name> unless app.ini says otherwise */
 	char    *reload;
 	char   **requires;
 	size_t   nrequires;
 	AppFile *files;
 	size_t   nfiles;
-	size_t   filecap;
 } App;
 
 typedef struct {
@@ -34,25 +38,26 @@ typedef struct {
 	size_t        nfiles;
 } Rendered;
 
-/* Reads <config>/apps/<name>.conf. Returns nullptr if it can't be read. */
-App *app_parse(const char *path, const char *name);
+/* Returns the names of the folders in <config>/apps, sorted. */
+char **app_list(const char *config_root, size_t *out_n);
+
+/* Reads <config>/apps/<name>. Returns nullptr if there is no such app. */
+App *app_load(const char *config_root, const char *name);
 void app_free(App *a);
 
-/* True if every "requires =" command is in $PATH and every path (a word
- * with a '/') exists. */
-bool app_installed(const App *a);
-
 /*
- * Renders every file of a in memory. Template, target and reload are
- * substituted too, so they can depend on theme variables. Dies if any
- * macro is left unresolved: nothing has been written yet, and a literal
- * "@NAME@" in a live config can take the session down with it.
+ * Renders every file of a in memory. Targets and reload are substituted
+ * too. Dies if any macro is left unresolved: nothing has been written yet,
+ * and a literal "@name@" in a live config can take the session down.
  *
- * Returns nullptr for a disabled app.
+ * Returns nullptr if a is disabled, or not installed: a "requires =" word
+ * is missing from $PATH (a command) or the disk (a path), or, without
+ * "requires =", its dir doesn't exist.
  */
-Rendered *app_render(const App *a, const KV *vars, const char *config_root);
+Rendered *app_render(const App *a, const KV *vars);
 
-/* Writes the files that differ from what is on disk, then runs reload if
+/* Writes the files that differ from what is on disk (all of them with
+ * --force), then runs reload if anything was written. Returns true if
  * anything was written. */
-void app_commit(const Rendered *r);
+bool app_commit(const Rendered *r);
 void rendered_free(Rendered *r);

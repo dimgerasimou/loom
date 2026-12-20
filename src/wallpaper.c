@@ -11,7 +11,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "source.h"
 #include "utils.h"
 #include "wallpaper.h"
 
@@ -112,52 +111,24 @@ link_path(char *buf, size_t bufsz)
 	pathf(buf, bufsz, "%s/wallpaper", statedir);
 }
 
-void
-wallpaper_config_load(const char *config_root, WallpaperConfig *wc)
-{
-	char path[TS_PATH_MAX];
-	const char *v;
-	KV *kv = nullptr;
-
-	*wc = (WallpaperConfig){ 0 };
-
-	pathf(path, sizeof(path), "%s/wallpaper.conf", config_root);
-	if (access(path, F_OK) == 0 && !(kv = load_kv_source(path)))
-		die("could not read %s", path);
-
-	if (kv && (v = kv_get(kv, "dir")) && *v) {
-		wc->dir = expand_home(v);
-	} else {
-		pathf(path, sizeof(path), "%s/wallpapers", config_root);
-		wc->dir = estrdup(path);
-	}
-	if (kv && (v = kv_get(kv, "set")) && *v)
-		wc->set = estrdup(v);
-	if (kv && (v = kv_get(kv, "output")) && *v)
-		wc->output = estrdup(v);
-
-	kv_free(kv);
-}
-
-void
-wallpaper_config_free(WallpaperConfig *wc)
-{
-	free(wc->dir);
-	free(wc->set);
-	free(wc->output);
-}
-
 Wallpaper *
-wallpaper_list(const char *dir, const char *theme, size_t *out_n)
+wallpaper_list(const char *dir, const char *theme, const char *mode, size_t *out_n)
 {
 	Wallpaper *list = nullptr;
 	size_t n = 0, cap = 0;
+	char sub[TS_PATH_MAX];
 
-	if (theme && *theme) {
-		char themedir[TS_PATH_MAX];
-
-		pathf(themedir, sizeof(themedir), "%s/%s", dir, theme);
-		collect_dir(themedir, nullptr, false, &list, &n, &cap);
+	if (theme && mode) {
+		pathf(sub, sizeof(sub), "%s/%s/%s", dir, theme, mode);
+		collect_dir(sub, nullptr, false, &list, &n, &cap);
+	}
+	if (!n && theme) {
+		pathf(sub, sizeof(sub), "%s/%s", dir, theme);
+		collect_dir(sub, nullptr, false, &list, &n, &cap);
+	}
+	if (!n && mode) {
+		pathf(sub, sizeof(sub), "%s/%s", dir, mode);
+		collect_dir(sub, nullptr, false, &list, &n, &cap);
 	}
 
 	if (!n)
@@ -214,6 +185,21 @@ wallpaper_current(void)
 
 	link_path(link, sizeof(link));
 	return realpath(link, nullptr);
+}
+
+const char *
+wallpaper_ext(const char *path)
+{
+	const char *base, *dot;
+
+	if (!path)
+		return "";
+
+	base = strrchr(path, '/');
+	base = base ? base + 1 : path;
+	dot = strrchr(base, '.');
+
+	return dot && dot != base ? dot + 1 : "";
 }
 
 int

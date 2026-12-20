@@ -22,3 +22,11 @@ char *template_substitute_check(const char *text, const KV *vars,
 /* Returns the first NAME of a macro left in text, newly allocated, or
  * nullptr. */
 char *template_find_macro(const char *text);
+
+/*
+ * Resolves the macros in the values of vars against vars itself, in any
+ * order: a value may refer to a variable set before or after it. A macro
+ * that can't be resolved (unset, a cycle, a failing filter) is left as
+ * it is, for the render to report.
+ */
+void template_resolve(KV *vars);

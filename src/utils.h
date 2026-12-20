@@ -48,6 +48,34 @@ char *expand_home(const char *path);
 /* Creates the parent directories of path. Returns 0, or -1 on error. */
 [[nodiscard]] int ensure_parent_dirs(const char *path);
 
+/* Writes data to path through a temporary file and rename(), so a reader
+ * never sees half a file. Returns 0, or -1 (after warning) on error. */
+[[nodiscard]] int write_file_atomic(const char *path, const char *data, size_t len);
+
+bool is_dir(const char *path);
+bool is_executable_file(const char *path);
+
+/* True if cmd is an executable in $PATH. */
+bool in_path(const char *cmd);
+
+/*
+ * Runs path and returns what it printed, newly allocated. Returns nullptr
+ * (after warning) if it could not run or exited non-zero.
+ */
+[[nodiscard]] char *run_capture(const char *path);
+
+/* Runs cmd with sh -c. Returns its exit status, after warning if it
+ * isn't 0. */
+int run_shell(const char *what, const char *cmd);
+
+/* Sorts an array of strings. */
+void sort_words(char **words, size_t n);
+
+/* Appends a copy of s to *words. */
+void push_word(char ***words, size_t *n, size_t *cap, const char *s);
+
+bool word_in(char *const *words, size_t n, const char *s);
+
 /* Fills buf with $XDG_CONFIG_HOME/loom or $XDG_STATE_HOME/loom. */
 void config_root_path(char *buf, size_t bufsz);
 void state_dir_path(char *buf, size_t bufsz);

@@ -2,483 +2,683 @@
  * Copyright (c) 2026 Dimitris Gerasimou
  * Licensed under the GNU General Public License v3.
  *
- * Applies a theme to any number of apps. A theme picks presets of modules
- * (sets of variables, such as a palette), and every app's templates are
- * rendered against those variables and its reload command is run. loom
- * knows nothing about any app: everything is read from ~/.config/loom.
+ * Themes the whole desktop from one place. A theme is a family of colour
+ * variants, each dark or light; loom picks the variant for the current
+ * mode, fills in the colours the theme leaves out, and renders every
+ * app's templates with them. It knows nothing about any app: everything
+ * is read from ~/.config/loom.
  *
  * An apply renders every template in memory first and writes nothing
- * until all of them succeeded, so a broken palette leaves every app as it
- * was.
+ * until all of them succeeded, so a broken theme leaves every app as it
+ * was. Only files that changed are written, and only their apps are
+ * reloaded.
  *
- * It also picks wallpapers, and re-applies the theme so a palette made
- * from the wallpaper follows it.
+ * It also picks wallpapers, remembers one per mode, and re-applies the
+ * theme so a theme made from the wallpaper follows it.
  *
  * To understand everything, start reading main().
  */
 
 #define _XOPEN_SOURCE 700
 
-#include <dirent.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "app.h"
-#include "buf.h"
+#include "color.h"
+#include "config.h"
+#include "ini.h"
 #include "kv.h"
+#include "menu.h"
+#include "template.h"
 #include "theme.h"
 #include "utils.h"
 #include "wallpaper.h"
 
-static constexpr char DEFAULT_MENU[] = "fuzzel --dmenu";
+#ifndef VERSION
+#define VERSION "unknown"
+#endif
 
-enum { RD = 0, WR = 1 };
-enum { TO_CHILD = 0, FROM_CHILD = 1 };
+static constexpr char DEFAULT_MENU[]   = "fuzzel --dmenu";
+static constexpr char DEFAULT_MODE[]   = "dark";
+static constexpr char DEFAULT_ACCENT[] = "blue";
 
-static void   usage(void);
-static void   state_file_path(char *buf, size_t bufsz);
-static int    cmp_str(const void *a, const void *b);
-static char **list_conf_basenames(const char *dir, size_t *out_n);
-static char **list_subdirs(const char *dir, size_t *out_n);
-static bool   is_dir_path(const char *path);
-static void   write_state(const char *name);
-static char  *read_state(void);
-static void   render_theme(const char *config_root, Theme *t);
-static void   apply_theme(const char *config_root, const char *name);
-static char  *run_menu(const char *list, const char *argv[]);
-static char  *menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra);
-static void   pick_and_apply(const char *config_root, char **extra_args, int n_extra);
-static char  *pick_wallpaper(const char *dir, const char *theme, char **args, int nargs);
-static void   cmd_wallpaper(const char *config_root, char **args, int nargs);
-static void   module_usage(void);
-static void   cmd_module_list(const char *config_root, char **args, int nargs);
-static void   cmd_module_current(const char *config_root, char **args, int nargs);
-static void   cmd_module_set(const char *config_root, char **args, int nargs);
-static void   cmd_module(const char *config_root, char **args, int nargs);
+typedef struct {
+	Theme         *theme;
+	const Variant *variant;
+	KV            *palette;
+	char          *accent; /* the accent in use, after any fallback */
+} Selection;
+
+static char config_root[TS_PATH_MAX];
+static Ini *config;
+static KV  *state;
+
+static void        usage(void);
+static const char *choice(const char *key);
+static void        set_choice(const char *key, const char *val);
+static const char *current_mode(void);
+static const char *other_mode(const char *mode);
+static bool        selection_load(Selection *s, const char *theme, const char *variant,
+                                  bool required);
+static void        selection_free(Selection *s);
+static KV         *build_vars(const Selection *s);
+static void        export_env(const Selection *s);
+static void        apply(void);
+static char       *pick(char *const *items, size_t n, const char *prompt);
+static void        wallpaper_dir(char *buf, size_t bufsz);
+static void        set_wallpaper(const char *image);
+static void        change_mode(const char *mode);
+static bool        theme_offers(const char *theme, const char *mode);
+static bool        is_setter(const char *s);
+static bool        cmd_theme(const char *name);
+static bool        cmd_variant(const char *name);
+static bool        cmd_mode(const char *mode);
+static bool        cmd_accent(const char *name);
+static bool        is_var_name(const char *s);
+static void        cmd_set(char **args, int nargs);
+static void        cmd_choose(char **args, int nargs);
+static void        cmd_wallpaper(char **args, int nargs);
+static void        cmd_reset(void);
+static void        cmd_get(char **args, int nargs);
+static void        json_string(const char *s);
+static void        cmd_status(char **args, int nargs);
+static void        cmd_preview(char **args, int nargs);
+static void        cmd_list(char **args, int nargs);
 
 static void
 usage(void)
 {
 	const char *n = get_name();
 
-	printf("usage: %s [-f] [-v] [--config dir] [theme | menu options...]\n"
-	       "       %s --list | --current\n"
-	       "       %s wallpaper [image | --output name | --current | menu options...]\n"
-	       "       %s module list [type]\n"
-	       "       %s module current [type]\n"
-	       "       %s module set <type> <name>\n"
+	printf("usage: %s [-f] [-v] [--config dir] [command]\n"
 	       "\n"
-	       "With no theme, picks one with $MENUCMD (default fuzzel --dmenu) and applies it.\n"
-	       "\n"
-	       "  -f, --force         write every file and run every reload, even if unchanged\n"
-	       "  -v, --verbose       print what is written, skipped or unchanged\n"
-	       "  --config dir        use dir instead of ~/.config/loom\n"
-	       "  --list              print the configured themes\n"
-	       "  --current           print the applied theme\n"
-	       "\n"
-	       "  wallpaper           pick a wallpaper, set it and re-apply the theme\n"
-	       "  wallpaper image     same, with image\n"
+	       "  theme [name]          pick a theme (a menu without a name)\n"
+	       "  variant [name]        pick a variant; it becomes the default for its mode\n"
+	       "  mode [dark|light|toggle]\n"
+	       "                        switch between dark and light\n"
+	       "  accent [name]         pick the accent from the theme's colours\n"
+	       "  wallpaper [image]     pick or set a wallpaper, then re-apply\n"
 	       "  wallpaper --output name\n"
-	       "                      set the current wallpaper on output name\n"
-	       "  wallpaper --current print the current wallpaper\n"
+	       "                        put the current wallpaper on output name\n"
+	       "  wallpaper --current   print the current wallpaper\n"
+	       "  apply                 render everything again with the current choices\n"
+	       "  reset                 forget the choices and go back to config.ini\n"
+       "  set [--all|--dark|--light] [name [value]]\n"
+       "                        set a variable for the current mode, both or one;\n"
+       "                        no value unsets it, no name lists them\n"
+	       "  get name[|filters]    print one variable\n"
+	       "  status [--json]       print the current choices\n"
+	       "  preview [theme [variant]]\n"
+	       "                        show a palette in the terminal\n"
+	       "  list themes|variants|modes|accents|apps|wallpapers|vars\n"
 	       "\n"
-	       "  module list         print the module types, or the presets of one\n"
-	       "  module current      print the applied theme's presets\n"
-	       "  module set          apply the theme once with another preset\n",
-	       n, n, n, n, n, n);
+	       "theme, variant, mode and accent can be combined and apply once:\n"
+	       "  %s mode light accent purple\n"
+	       "\n"
+	       "With no command, picks a theme.\n"
+	       "\n"
+	       "  -f, --force           write every file and run every reload, even if unchanged\n"
+	       "  -v, --verbose         print what is written, skipped or unchanged\n"
+	       "  --config dir          use dir instead of ~/.config/loom\n"
+	       "  --version             print the version\n",
+	       n, n);
+}
+
+/* A choice made with a command wins over config.ini until `loom reset`. */
+static const char *
+choice(const char *key)
+{
+	const char *v = kv_get(state, key);
+
+	if (v && *v)
+		return v;
+
+	v = ini_get(config, "loom", key);
+	return v && *v ? v : nullptr;
 }
 
 static void
-state_file_path(char *buf, size_t bufsz)
+set_choice(const char *key, const char *val)
 {
-	char dir[TS_PATH_MAX];
-
-	state_dir_path(dir, sizeof(dir));
-	pathf(buf, bufsz, "%s/current", dir);
+	kv_set(state, key, val ? val : "");
 }
 
-static int
-cmp_str(const void *a, const void *b)
+static const char *
+current_mode(void)
 {
-	return strcmp(*(char *const *)a, *(char *const *)b);
+	const char *m = choice("mode");
+
+	if (m && (strcmp(m, "dark") == 0 || strcmp(m, "light") == 0))
+		return m;
+	if (m)
+		warn("mode must be dark or light, not '%s'; using %s", m, DEFAULT_MODE);
+
+	return DEFAULT_MODE;
 }
 
-static char **
-list_conf_basenames(const char *dir, size_t *out_n)
+static const char *
+other_mode(const char *mode)
 {
-	DIR *d;
-	struct dirent *de;
-	char **names = nullptr;
-	size_t n = 0, cap = 0;
-
-	*out_n = 0;
-	if (!(d = opendir(dir)))
-		return nullptr;
-
-	while ((de = readdir(d))) {
-		size_t len = strlen(de->d_name);
-
-		if (len <= 5 || strcmp(de->d_name + len - 5, ".conf") != 0)
-			continue;
-
-		if (n == cap) {
-			cap = cap ? cap * 2 : 8;
-			names = erealloc(names, cap * sizeof(*names));
-		}
-		names[n] = emalloc(len - 5 + 1);
-		memcpy(names[n], de->d_name, len - 5);
-		names[n][len - 5] = '\0';
-		n++;
-	}
-	closedir(d);
-
-	if (n)
-		qsort(names, n, sizeof(*names), cmp_str);
-	*out_n = n;
-	return names;
+	return strcmp(mode, "dark") == 0 ? "light" : "dark";
 }
 
-static char **
-list_subdirs(const char *dir, size_t *out_n)
-{
-	DIR *d;
-	struct dirent *de;
-	char **names = nullptr;
-	size_t n = 0, cap = 0;
-
-	*out_n = 0;
-	if (!(d = opendir(dir)))
-		return nullptr;
-
-	while ((de = readdir(d))) {
-		char path[TS_PATH_MAX];
-
-		if (de->d_name[0] == '.')
-			continue;
-
-		pathf(path, sizeof(path), "%s/%s", dir, de->d_name);
-		if (!is_dir_path(path))
-			continue;
-
-		if (n == cap) {
-			cap = cap ? cap * 2 : 8;
-			names = erealloc(names, cap * sizeof(*names));
-		}
-		names[n++] = estrdup(de->d_name);
-	}
-	closedir(d);
-
-	if (n)
-		qsort(names, n, sizeof(*names), cmp_str);
-	*out_n = n;
-	return names;
-}
-
+/* theme and variant may be nullptr for the current choices. Returns false
+ * if no theme is chosen and required is false. */
 static bool
-is_dir_path(const char *path)
+selection_load(Selection *s, const char *theme, const char *variant, bool required)
 {
-	struct stat st;
+	const char *mode = current_mode();
+	const char *accent = choice("accent");
+	char key[32];
+	char **accents;
+	size_t naccents;
 
-	return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+	*s = (Selection){ 0 };
+
+	if (!theme && !(theme = choice("theme"))) {
+		if (!required)
+			return false;
+		die("no theme chosen; run `%s theme`", get_name());
+	}
+
+	/* a generated theme may print only the mode it is asked for */
+	setenv("LOOM_MODE", mode, 1);
+
+	if (!(s->theme = theme_load(config_root, theme)))
+		die("unknown theme '%s'", theme);
+
+	if (variant) {
+		if (!(s->variant = theme_variant(s->theme, variant)))
+			die("theme '%s' has no variant '%s'", theme, variant);
+	} else {
+		pathf(key, sizeof(key), "variant.%s", mode);
+		s->variant = theme_pick(s->theme, mode, choice(key));
+	}
+
+	if (!accent)
+		accent = DEFAULT_ACCENT;
+	s->palette = theme_palette(s->theme, s->variant, accent);
+
+	accents = theme_accents(s->palette, &naccents);
+	s->accent = estrdup(word_in(accents, naccents, accent) ? accent : DEFAULT_ACCENT);
+	free_words(accents, naccents);
+
+	return true;
 }
 
 static void
-write_state(const char *name)
+selection_free(Selection *s)
 {
-	char path[TS_PATH_MAX];
-	FILE *fp;
-
-	state_file_path(path, sizeof(path));
-	if (ensure_parent_dirs(path) != 0)
-		return;
-
-	if (!(fp = fopen(path, "w"))) {
-		warn("fopen(%s):", path);
-		return;
-	}
-	fprintf(fp, "%s\n", name);
-	fclose(fp);
+	theme_free(s->theme);
+	kv_free(s->palette);
+	free(s->accent);
 }
 
-static char *
-read_state(void)
+/* Later layers win: loom's own values, the palette, [vars], [vars.<mode>],
+ * [vars.<theme>], [vars.<theme>.<mode>], then the values from `loom set`,
+ * for both modes and then for this one. */
+static KV *
+build_vars(const Selection *s)
 {
-	char path[TS_PATH_MAX], line[256];
-	FILE *fp;
-	size_t len;
+	char layers[4][TS_PATH_MAX], prefix[64];
+	char *wallpaper = wallpaper_current();
+	KV *vars = kv_create(), *kv;
 
-	state_file_path(path, sizeof(path));
-	if (!(fp = fopen(path, "r")))
-		return nullptr;
+	kv_set(vars, "mode", s->variant->mode);
+	kv_set(vars, "theme", s->theme->name);
+	kv_set(vars, "theme_name", s->theme->display);
+	kv_set(vars, "variant", s->variant->name);
+	kv_set(vars, "accent_name", s->accent);
+	kv_set(vars, "wallpaper", wallpaper ? wallpaper : "");
+	kv_set(vars, "wallpaper_ext", wallpaper_ext(wallpaper));
+	free(wallpaper);
 
-	if (!fgets(line, sizeof(line), fp)) {
-		fclose(fp);
-		return nullptr;
+	for (size_t i = 0; i < s->palette->len; i++)
+		kv_set(vars, s->palette->items[i].key, s->palette->items[i].val);
+
+	pathf(layers[0], sizeof(layers[0]), "vars");
+	pathf(layers[1], sizeof(layers[1]), "vars.%s", s->variant->mode);
+	pathf(layers[2], sizeof(layers[2]), "vars.%s", s->theme->name);
+	pathf(layers[3], sizeof(layers[3]), "vars.%s.%s", s->theme->name, s->variant->mode);
+	for (size_t l = 0; l < 4; l++)
+		if ((kv = ini_section(config, layers[l])))
+			for (size_t i = 0; i < kv->len; i++)
+				kv_set(vars, kv->items[i].key, kv->items[i].val);
+
+	pathf(prefix, sizeof(prefix), "vars.%s.", s->variant->mode);
+	for (size_t pass = 0; pass < 2; pass++) {
+		for (size_t i = 0; i < state->len; i++) {
+			const char *key = state->items[i].key, *val = state->items[i].val;
+
+			if (!*val)
+				continue;
+			if (pass == 0 && strncmp(key, "vars.", 5) == 0 && !strchr(key + 5, '.'))
+				kv_set(vars, key + 5, val);
+			else if (pass == 1 && strncmp(key, prefix, strlen(prefix)) == 0)
+				kv_set(vars, key + strlen(prefix), val);
+		}
 	}
-	fclose(fp);
 
-	len = strlen(line);
-	if (len && line[len - 1] == '\n')
-		line[--len] = '\0';
+	template_resolve(vars);
+	return vars;
+}
 
-	return len ? estrdup(line) : nullptr;
+/* For reload commands, on_change and the wallpaper commands. */
+static void
+export_env(const Selection *s)
+{
+	char *wallpaper = wallpaper_current();
+
+	setenv("LOOM_THEME", s->theme->name, 1);
+	setenv("LOOM_VARIANT", s->variant->name, 1);
+	setenv("LOOM_MODE", s->variant->mode, 1);
+	setenv("LOOM_ACCENT", s->accent, 1);
+	setenv("LOOM_WALLPAPER", wallpaper ? wallpaper : "", 1);
+	free(wallpaper);
 }
 
 static void
-render_theme(const char *config_root, Theme *t)
+apply(void)
 {
-	char appsdir[TS_PATH_MAX];
-	char **appnames, **names;
-	char *wallpaper;
-	App **apps;
+	Selection s;
 	Rendered **rendered;
-	size_t napps, nused = 0, nrendered = 0, i;
+	char **names;
+	size_t napps, nrendered = 0;
+	bool changed = false;
+	const char *on_change;
+	KV *vars;
 
-	pathf(appsdir, sizeof(appsdir), "%s/apps", config_root);
-	appnames = list_conf_basenames(appsdir, &napps);
-	if (!napps) {
-		warn("no apps configured under %s", appsdir);
-		return;
-	}
+	selection_load(&s, nullptr, nullptr, true);
+	vars = build_vars(&s);
+	export_env(&s);
 
-	if ((wallpaper = wallpaper_current())) {
-		kv_set(t->base, "WALLPAPER", wallpaper);
-		free(wallpaper);
-	}
+	names = app_list(config_root, &napps);
+	if (!napps)
+		warn("no apps under %s/apps", config_root);
 
-	apps = emalloc(napps * sizeof(*apps));
-	names = emalloc(napps * sizeof(*names));
-	for (i = 0; i < napps; i++) {
-		char apppath[TS_PATH_MAX];
-		App *a;
+	rendered = napps ? emalloc(napps * sizeof(*rendered)) : nullptr;
+	for (size_t i = 0; i < napps; i++) {
+		App *a = app_load(config_root, names[i]);
+		Rendered *r = a ? app_render(a, vars) : nullptr;
 
-		if (!theme_allows_app(t, appnames[i]))
-			continue;
-
-		pathf(apppath, sizeof(apppath), "%s/%s.conf", appsdir, appnames[i]);
-		if (!(a = app_parse(apppath, appnames[i]))) {
-			warn("could not parse app '%s'", appnames[i]);
-			continue;
-		}
-		if (!a->enabled || !app_installed(a)) {
-			app_free(a);
-			continue;
-		}
-
-		apps[nused] = a;
-		names[nused++] = appnames[i];
-	}
-
-	theme_preload(t, names, nused);
-
-	rendered = emalloc(napps * sizeof(*rendered));
-	for (i = 0; i < nused; i++) {
-		KV *vars = theme_vars_for_app(t, names[i]);
-		Rendered *r = app_render(apps[i], vars, config_root);
-
-		kv_free(vars);
 		if (r)
 			rendered[nrendered++] = r;
+		app_free(a);
 	}
 
 	/* everything rendered: nothing past here can fail the apply */
-	for (i = 0; i < nrendered; i++) {
-		app_commit(rendered[i]);
+	state_save(state);
+
+	for (size_t i = 0; i < nrendered; i++) {
+		changed = app_commit(rendered[i]) || changed;
 		rendered_free(rendered[i]);
 	}
 
-	for (i = 0; i < nused; i++)
-		app_free(apps[i]);
-	free(apps);
+	if ((changed || force) && (on_change = choice("on_change")))
+		run_shell("on_change", on_change);
+
+	printf("%s %s, %s, accent %s%s\n", s.theme->name, s.variant->name,
+	       s.variant->mode, s.accent, changed ? "" : " (nothing changed)");
+
 	free(rendered);
-	free(names);
-	free_words(appnames, napps);
-}
-
-static void
-apply_theme(const char *config_root, const char *name)
-{
-	Theme *t;
-
-	if (!(t = theme_resolve(config_root, name)))
-		die("unknown theme '%s'", name);
-
-	render_theme(config_root, t);
-	theme_free(t);
-
-	write_state(name);
-	printf("applied theme '%s'\n", name);
+	free_words(names, napps);
+	kv_free(vars);
+	selection_free(&s);
 }
 
 static char *
-run_menu(const char *list, const char *argv[])
+pick(char *const *items, size_t n, const char *prompt)
 {
-	char buf[512];
-	int p[2][2];
-	pid_t pid;
-	ssize_t n;
-	size_t off, len;
-	int status;
+	const char *cmd = choice("menu");
 
-	if (pipe(p[TO_CHILD]) < 0 || pipe(p[FROM_CHILD]) < 0)
-		die("pipe:");
-
-	if ((pid = fork()) < 0)
-		die("fork:");
-
-	if (pid == 0) {
-		if (dup2(p[TO_CHILD][RD], STDIN_FILENO) < 0 ||
-		    dup2(p[FROM_CHILD][WR], STDOUT_FILENO) < 0)
-			_exit(127);
-
-		close(p[TO_CHILD][RD]);
-		close(p[TO_CHILD][WR]);
-		close(p[FROM_CHILD][RD]);
-		close(p[FROM_CHILD][WR]);
-
-		execvp(argv[0], (char **)argv);
-		_exit(127);
-	}
-
-	close(p[TO_CHILD][RD]);
-	close(p[FROM_CHILD][WR]);
-
-	for (off = 0, len = strlen(list); off < len; ) {
-		ssize_t w = write(p[TO_CHILD][WR], list + off, len - off);
-
-		if (w < 0) {
-			warn("write to menu:");
-			break;
-		}
-		off += (size_t)w;
-	}
-	close(p[TO_CHILD][WR]);
-
-	n = read(p[FROM_CHILD][RD], buf, sizeof(buf) - 1);
-	close(p[FROM_CHILD][RD]);
-	waitpid(pid, &status, 0);
-
-	if (WIFEXITED(status) && WEXITSTATUS(status) == 127) {
-		warn("could not run the menu '%s'; set $MENUCMD", argv[0]);
-		return nullptr;
-	}
-
-	if (n <= 0)
-		return nullptr;
-
-	buf[n] = '\0';
-	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
-		buf[--n] = '\0';
-
-	return buf[0] ? estrdup(buf) : nullptr;
-}
-
-static char *
-menu_pick(const char *list, const char *prompt, char **extra_args, int n_extra)
-{
-	const char *env = getenv("MENUCMD");
-	const char **argv;
-	char **words;
-	size_t nwords;
-	int ai = 0;
-	char *choice;
-
-	words = split_words(env && *env ? env : DEFAULT_MENU, &nwords);
-
-	argv = emalloc((nwords + 3 + (size_t)n_extra) * sizeof(*argv));
-	for (size_t j = 0; j < nwords; j++)
-		argv[ai++] = words[j];
-	argv[ai++] = "-p";
-	argv[ai++] = prompt;
-	for (int j = 0; j < n_extra; j++)
-		argv[ai++] = extra_args[j];
-	argv[ai] = nullptr;
-
-	choice = run_menu(list, argv);
-
-	free(argv);
-	free_words(words, nwords);
-
-	return choice;
-}
-
-static void
-pick_and_apply(const char *config_root, char **extra_args, int n_extra)
-{
-	char themesdir[TS_PATH_MAX];
-	char **names;
-	size_t n;
-	Buf list;
-	char *choice;
-
-	pathf(themesdir, sizeof(themesdir), "%s/themes", config_root);
-	names = list_conf_basenames(themesdir, &n);
 	if (!n)
-		die("no themes found under %s", themesdir);
+		die("nothing to pick from for %s", prompt);
 
-	buf_init(&list);
-	for (size_t i = 0; i < n; i++) {
-		buf_append(&list, names[i], strlen(names[i]));
-		buf_append(&list, "\n", 1);
+	return menu_pick(cmd ? cmd : DEFAULT_MENU, items, n, prompt);
+}
+
+static void
+wallpaper_dir(char *buf, size_t bufsz)
+{
+	const char *dir = ini_get(config, "wallpaper", "dir");
+	char *expanded;
+
+	if (!dir || !*dir) {
+		pathf(buf, bufsz, "%s/wallpapers", config_root);
+		return;
 	}
-	buf_append(&list, "\0", 1);
 
-	choice = menu_pick(list.data, "theme ", extra_args, n_extra);
+	expanded = expand_home(dir);
+	pathf(buf, bufsz, "%s", expanded);
+	free(expanded);
+}
 
-	free(list.data);
-	free_words(names, n);
+/* Points the wallpaper at image, remembers it for the current mode and
+ * runs [wallpaper] set. */
+static void
+set_wallpaper(const char *image)
+{
+	const char *set = ini_get(config, "wallpaper", "set");
+	char key[32];
+	char *current;
 
-	if (!choice)
+	wallpaper_install(image);
+	if (!(current = wallpaper_current()))
 		return;
 
-	apply_theme(config_root, choice);
-	free(choice);
+	pathf(key, sizeof(key), "wallpaper.%s", current_mode());
+	set_choice(key, current);
+	setenv("LOOM_WALLPAPER", current, 1);
+
+	if (set && *set)
+		wallpaper_run(set, current, nullptr);
+	free(current);
 }
 
-static char *
-pick_wallpaper(const char *dir, const char *theme, char **args, int nargs)
+/* Brings back the wallpaper last used in mode, if there is one. */
+static void
+change_mode(const char *mode)
 {
-	Wallpaper *list;
+	const char *old = current_mode();
+	char key[32];
+	const char *saved;
+	char *current;
+
+	if (strcmp(old, mode) == 0)
+		return;
+
+	current = wallpaper_current();
+	pathf(key, sizeof(key), "wallpaper.%s", old);
+	if (current && !choice(key))
+		set_choice(key, current);
+
+	set_choice("mode", mode);
+
+	pathf(key, sizeof(key), "wallpaper.%s", mode);
+	saved = choice(key);
+	if (saved && access(saved, R_OK) == 0 && (!current || strcmp(saved, current) != 0)) {
+		char *copy = estrdup(saved);
+
+		set_wallpaper(copy);
+		free(copy);
+	}
+	free(current);
+}
+
+/* Loads theme as it would be in mode, since a generated theme may print
+ * only that mode. */
+static bool
+theme_offers(const char *theme, const char *mode)
+{
+	const char *was = getenv("LOOM_MODE");
+	char *saved = was ? estrdup(was) : nullptr;
+	Theme *t;
+	bool ok;
+
+	setenv("LOOM_MODE", mode, 1);
+	if (!(t = theme_load(config_root, theme)))
+		die("unknown theme '%s'", theme);
+	ok = theme_has_mode(t, mode);
+	theme_free(t);
+
+	if (saved)
+		setenv("LOOM_MODE", saved, 1);
+	else
+		unsetenv("LOOM_MODE");
+	free(saved);
+
+	return ok;
+}
+
+static bool
+is_setter(const char *s)
+{
+	return strcmp(s, "theme") == 0 || strcmp(s, "variant") == 0 ||
+	       strcmp(s, "mode") == 0 || strcmp(s, "accent") == 0;
+}
+
+static bool
+cmd_theme(const char *name)
+{
+	char **names;
 	size_t n;
-	Buf menu;
-	char *choice, *chosen = nullptr;
+	char *picked = nullptr, *mode = nullptr;
+	Theme *t;
 
-	list = wallpaper_list(dir, theme, &n);
-	if (!n)
-		die("no wallpapers found under %s", dir);
-
-	buf_init(&menu);
-	for (size_t i = 0; i < n; i++) {
-		buf_append(&menu, list[i].label, strlen(list[i].label));
-		buf_append(&menu, "\n", 1);
-	}
-	buf_append(&menu, "\0", 1);
-
-	choice = menu_pick(menu.data, "wallpaper ", args, nargs);
-	free(menu.data);
-
-	if (choice) {
-		for (size_t i = 0; i < n && !chosen; i++)
-			if (strcmp(list[i].label, choice) == 0)
-				chosen = estrdup(list[i].path);
-		if (!chosen)
-			warn("no wallpaper named '%s'", choice);
-		free(choice);
+	if (!name) {
+		names = theme_list(config_root, &n);
+		picked = pick(names, n, "theme ");
+		free_words(names, n);
+		if (!picked)
+			return false;
+		name = picked;
 	}
 
-	wallpaper_list_free(list, n);
-	return chosen;
+	setenv("LOOM_MODE", current_mode(), 1);
+	if (!(t = theme_load(config_root, name)))
+		die("unknown theme '%s'", name);
+	if (!theme_has_mode(t, current_mode()))
+		mode = estrdup(t->variants[0].mode);
+	theme_free(t);
+
+	/* variants belong to the theme they came from */
+	if (!choice("theme") || strcmp(choice("theme"), name) != 0) {
+		set_choice("variant.dark", nullptr);
+		set_choice("variant.light", nullptr);
+	}
+	set_choice("theme", name);
+	if (mode)
+		change_mode(mode);
+
+	free(mode);
+	free(picked);
+	return true;
+}
+
+static bool
+cmd_variant(const char *name)
+{
+	Selection s;
+	const Variant *v;
+	char *picked = nullptr;
+	char key[32];
+
+	selection_load(&s, nullptr, nullptr, true);
+
+	if (!name) {
+		char **names = emalloc(s.theme->nvariants * sizeof(*names));
+
+		for (size_t i = 0; i < s.theme->nvariants; i++)
+			names[i] = s.theme->variants[i].name;
+		picked = pick(names, s.theme->nvariants, "variant ");
+		free(names);
+		if (!picked) {
+			selection_free(&s);
+			return false;
+		}
+		name = picked;
+	}
+
+	if (!(v = theme_variant(s.theme, name)))
+		die("theme '%s' has no variant '%s'", s.theme->name, name);
+
+	pathf(key, sizeof(key), "variant.%s", v->mode);
+	set_choice(key, v->name);
+	change_mode(v->mode);
+
+	free(picked);
+	selection_free(&s);
+	return true;
+}
+
+static bool
+cmd_mode(const char *mode)
+{
+	char *modes[] = { (char *)"dark", (char *)"light" };
+	char *picked = nullptr;
+
+	if (!mode) {
+		if (!(picked = pick(modes, 2, "mode ")))
+			return false;
+		mode = picked;
+	}
+
+	if (strcmp(mode, "toggle") == 0)
+		mode = other_mode(current_mode());
+	else if (strcmp(mode, "dark") != 0 && strcmp(mode, "light") != 0)
+		argerr("mode must be dark, light or toggle, not '%s'", mode);
+
+	if (choice("theme") && !theme_offers(choice("theme"), mode))
+		die("theme '%s' has no %s variant", choice("theme"), mode);
+
+	change_mode(mode);
+	free(picked);
+	return true;
+}
+
+static bool
+cmd_accent(const char *name)
+{
+	Selection s;
+	char **names;
+	size_t n;
+	char *picked = nullptr;
+
+	selection_load(&s, nullptr, nullptr, true);
+	names = theme_accents(s.palette, &n);
+
+	if (!name) {
+		picked = pick(names, n, "accent ");
+		name = picked;
+	} else if (!word_in(names, n, name)) {
+		die("theme '%s' [%s] has no colour '%s'", s.theme->name,
+		    s.variant->name, name);
+	}
+
+	if (name)
+		set_choice("accent", name);
+
+	free(picked);
+	free_words(names, n);
+	selection_free(&s);
+	return name != nullptr;
+}
+
+static bool
+is_var_name(const char *s)
+{
+	if (!*s)
+		return false;
+	for (; *s; s++)
+		if (!isalnum((unsigned char)*s) && *s != '_')
+			return false;
+	return true;
+}
+
+/* Saved with the other choices, so `loom reset` forgets them too. A value
+ * that breaks a template stops the apply and is not saved. */
+static void
+cmd_set(char **args, int nargs)
+{
+	static const char *const own[] = {
+		"mode", "theme", "theme_name", "variant", "accent_name", "wallpaper",
+		"wallpaper_ext", nullptr
+	};
+	const char *mode = current_mode();
+	char key[256];
+
+	if (nargs > 0 && args[0][0] == '-') {
+		if (strcmp(args[0], "--all") == 0)
+			mode = nullptr;
+		else if (strcmp(args[0], "--dark") == 0)
+			mode = "dark";
+		else if (strcmp(args[0], "--light") == 0)
+			mode = "light";
+		else
+			argerr("unknown option '%s'", args[0]);
+		args++;
+		nargs--;
+	}
+
+	if (nargs == 0) {
+		for (size_t i = 0; i < state->len; i++) {
+			const char *name = state->items[i].key, *val = state->items[i].val;
+			const char *dot;
+
+			if (strncmp(name, "vars.", 5) != 0 || !*val)
+				continue;
+			name += 5;
+			if ((dot = strchr(name, '.')))
+				printf("%s = %s (%.*s)\n", dot + 1, val, (int)(dot - name), name);
+			else
+				printf("%s = %s\n", name, val);
+		}
+		return;
+	}
+
+	if (nargs > 2)
+		argerr("usage: %s set [--all|--dark|--light] [name [value]]", get_name());
+	if (!is_var_name(args[0]))
+		argerr("a variable name has only letters, digits and _, not '%s'", args[0]);
+	for (size_t i = 0; own[i]; i++)
+		if (strcmp(args[0], own[i]) == 0)
+			argerr("'%s' is loom's own; use its command", args[0]);
+	if (nargs == 2 && !*args[1])
+		argerr("the value is empty; leave it out to unset %s", args[0]);
+
+	if (mode)
+		pathf(key, sizeof(key), "vars.%s.%s", mode, args[0]);
+	else
+		pathf(key, sizeof(key), "vars.%s", args[0]);
+	set_choice(key, nargs == 2 ? args[1] : nullptr);
+
+	if (choice("theme"))
+		apply();
+	else
+		state_save(state);
+}
+
+/* Every choice is made first, so a combined command applies once. */
+static void
+cmd_choose(char **args, int nargs)
+{
+	for (int i = 0; i < nargs; i++) {
+		const char *cmd = args[i];
+		const char *arg = nullptr;
+		bool ok;
+
+		if (!is_setter(cmd))
+			argerr("unknown command '%s'", cmd);
+		if (i + 1 < nargs && !is_setter(args[i + 1]))
+			arg = args[++i];
+
+		if (strcmp(cmd, "theme") == 0)
+			ok = cmd_theme(arg);
+		else if (strcmp(cmd, "variant") == 0)
+			ok = cmd_variant(arg);
+		else if (strcmp(cmd, "mode") == 0)
+			ok = cmd_mode(arg);
+		else
+			ok = cmd_accent(arg);
+
+		if (!ok)
+			return;
+	}
+
+	apply();
 }
 
 static void
-cmd_wallpaper(const char *config_root, char **args, int nargs)
+cmd_wallpaper(char **args, int nargs)
 {
-	WallpaperConfig wc;
-	char *current, *image;
+	char dir[TS_PATH_MAX];
+	Wallpaper *list;
+	size_t n;
+	char *image = nullptr;
 
 	if (nargs > 0 && strcmp(args[0], "--current") == 0) {
 		image = wallpaper_current();
@@ -487,221 +687,342 @@ cmd_wallpaper(const char *config_root, char **args, int nargs)
 		return;
 	}
 
-	wallpaper_config_load(config_root, &wc);
-
 	if (nargs > 0 && strcmp(args[0], "--output") == 0) {
+		const char *output = ini_get(config, "wallpaper", "output");
+
 		if (nargs != 2)
 			argerr("usage: %s wallpaper --output name", get_name());
 		image = wallpaper_current();
-		if (image && wc.output)
-			wallpaper_run(wc.output, image, args[1]);
+		if (image && output && *output)
+			wallpaper_run(output, image, args[1]);
 		free(image);
-		wallpaper_config_free(&wc);
 		return;
 	}
 
-	current = read_state();
+	if (nargs > 1)
+		argerr("usage: %s wallpaper [image]", get_name());
 
-	if (nargs > 0 && args[0][0] != '-') {
-		if (nargs > 1)
-			argerr("usage: %s wallpaper [image | menu options...]", get_name());
+	wallpaper_dir(dir, sizeof(dir));
+	list = wallpaper_list(dir, choice("theme"), current_mode(), &n);
+
+	if (nargs == 1 && access(args[0], F_OK) == 0) {
 		image = estrdup(args[0]);
-	} else if (!(image = pick_wallpaper(wc.dir, current, args, nargs))) {
-		free(current);
-		wallpaper_config_free(&wc);
-		return;
-	}
+	} else {
+		char **labels = emalloc((n ? n : 1) * sizeof(*labels));
+		char *label = nullptr;
 
-	wallpaper_install(image);
+		for (size_t i = 0; i < n; i++)
+			labels[i] = list[i].label;
+		if (nargs == 1)
+			label = estrdup(args[0]);
+		else if (n)
+			label = menu_pick(choice("menu") ? choice("menu") : DEFAULT_MENU,
+			                  labels, n, "wallpaper ");
+		else
+			die("no wallpapers found under %s", dir);
+		free(labels);
+
+		for (size_t i = 0; label && i < n && !image; i++)
+			if (strcmp(list[i].label, label) == 0)
+				image = estrdup(list[i].path);
+		if (label && !image)
+			die("no wallpaper '%s' under %s", label, dir);
+		free(label);
+	}
+	wallpaper_list_free(list, n);
+
+	if (!image)
+		return;
+
+	set_wallpaper(image);
 	free(image);
 
-	if ((image = wallpaper_current())) {
-		setenv("LOOM_WALLPAPER", image, 1);
-		if (wc.set)
-			wallpaper_run(wc.set, image, nullptr);
-		free(image);
+	if (choice("theme"))
+		apply();
+	else
+		state_save(state);
+}
+
+static void
+cmd_reset(void)
+{
+	static const char *const keys[] = {
+		"theme", "accent", "variant.dark", "variant.light"
+	};
+	const char *mode = ini_get(config, "loom", "mode");
+
+	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+		set_choice(keys[i], nullptr);
+	for (size_t i = 0; i < state->len; i++)
+		if (strncmp(state->items[i].key, "vars.", 5) == 0)
+			set_choice(state->items[i].key, nullptr);
+
+	/* through change_mode, so the wallpaper follows */
+	if (mode && (strcmp(mode, "dark") == 0 || strcmp(mode, "light") == 0))
+		change_mode(mode);
+	else
+		change_mode(DEFAULT_MODE);
+	set_choice("mode", nullptr);
+
+	if (choice("theme"))
+		apply();
+	else
+		state_save(state);
+}
+
+static void
+cmd_get(char **args, int nargs)
+{
+	Selection s;
+	char macro[256];
+	char *out, *left;
+	KV *vars;
+
+	if (nargs != 1)
+		argerr("usage: %s get name[|filters]", get_name());
+
+	selection_load(&s, nullptr, nullptr, true);
+	vars = build_vars(&s);
+
+	pathf(macro, sizeof(macro), "@%s@", args[0]);
+	out = template_substitute(macro, vars);
+	if ((left = template_find_macro(out)))
+		die("'%s' is not set", left);
+
+	printf("%s\n", out);
+
+	free(out);
+	kv_free(vars);
+	selection_free(&s);
+}
+
+static void
+json_string(const char *s)
+{
+	putchar('"');
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\')
+			printf("\\%c", *s);
+		else if ((unsigned char)*s < 0x20)
+			printf("\\u%04x", *s);
+		else
+			putchar(*s);
+	}
+	putchar('"');
+}
+
+/* --json is a Waybar custom module: the mode is the text, alt and class. */
+static void
+cmd_status(char **args, int nargs)
+{
+	bool json = nargs == 1 && strcmp(args[0], "--json") == 0;
+	char *wallpaper;
+	char tooltip[512];
+	Selection s;
+
+	if (nargs > 1 || (nargs == 1 && !json))
+		argerr("usage: %s status [--json]", get_name());
+
+	if (!selection_load(&s, nullptr, nullptr, false)) {
+		if (json)
+			printf("{\"text\":\"none\",\"alt\":\"none\",\"class\":\"none\","
+			       "\"tooltip\":\"no theme\"}\n");
+		else
+			printf("theme     none\n");
+		return;
 	}
 
-	if (current)
-		apply_theme(config_root, current);
+	wallpaper = wallpaper_current();
 
-	free(current);
-	wallpaper_config_free(&wc);
-}
-
-static void
-module_usage(void)
-{
-	argerr("usage: %s module list [type]\n"
-	       "       %s module current [type]\n"
-	       "       %s module set <type> <name>",
-	       get_name(), get_name(), get_name());
-}
-
-static void
-cmd_module_list(const char *config_root, char **args, int nargs)
-{
-	char dir[TS_PATH_MAX];
-	char **names;
-	size_t n;
-
-	if (nargs == 0) {
-		pathf(dir, sizeof(dir), "%s/modules", config_root);
+	if (json) {
+		pathf(tooltip, sizeof(tooltip), "%s %s, accent %s", s.theme->display,
+		      s.variant->name, s.accent);
+		printf("{\"text\":");
+		json_string(s.variant->mode);
+		printf(",\"alt\":");
+		json_string(s.variant->mode);
+		printf(",\"class\":");
+		json_string(s.variant->mode);
+		printf(",\"tooltip\":");
+		json_string(tooltip);
+		printf("}\n");
 	} else {
-		pathf(dir, sizeof(dir), "%s/modules/%s", config_root, args[0]);
-		if (!is_dir_path(dir))
-			die("unknown module type '%s'", args[0]);
+		printf("theme     %s\n"
+		       "variant   %s\n"
+		       "mode      %s\n"
+		       "accent    %s\n"
+		       "wallpaper %s\n",
+		       s.theme->name, s.variant->name, s.variant->mode, s.accent,
+		       wallpaper ? wallpaper : "none");
 	}
 
-	names = list_subdirs(dir, &n);
+	free(wallpaper);
+	selection_free(&s);
+}
+
+static void
+cmd_preview(char **args, int nargs)
+{
+	bool swatches = isatty(STDOUT_FILENO);
+	Selection s;
+
+	if (nargs > 2)
+		argerr("usage: %s preview [theme [variant]]", get_name());
+
+	selection_load(&s, nargs > 0 ? args[0] : nullptr, nargs > 1 ? args[1] : nullptr,
+	               true);
+
+	printf("%s %s (%s)\n", s.theme->display, s.variant->name, s.variant->mode);
+	for (size_t i = 0; i < s.palette->len; i++) {
+		const char *name = s.palette->items[i].key;
+		const char *val = s.palette->items[i].val;
+		Color c;
+
+		if (!color_parse(val, &c))
+			continue;
+
+		if (swatches)
+			printf("\033[48;2;%d;%d;%dm      \033[0m ", (int)c.r, (int)c.g, (int)c.b);
+		printf("%-10s %s\n", name, val);
+	}
+
+	selection_free(&s);
+}
+
+static void
+cmd_list(char **args, int nargs)
+{
+	const char *what = nargs > 0 ? args[0] : "";
+	char **names = nullptr;
+	size_t n = 0;
+
+	if (nargs > 2 || (nargs == 2 && strcmp(what, "variants") != 0))
+		argerr("usage: %s list themes|variants [theme]|modes|accents|apps|wallpapers|vars",
+		       get_name());
+
+	if (strcmp(what, "themes") == 0) {
+		names = theme_list(config_root, &n);
+	} else if (strcmp(what, "apps") == 0) {
+		names = app_list(config_root, &n);
+	} else if (strcmp(what, "modes") == 0) {
+		printf("dark\nlight\n");
+	} else if (strcmp(what, "variants") == 0) {
+		Theme *t;
+		const char *name = nargs == 2 ? args[1] : choice("theme");
+
+		if (!name)
+			return;
+		if (!(t = theme_load(config_root, name)))
+			die("unknown theme '%s'", name);
+		for (size_t i = 0; i < t->nvariants; i++)
+			printf("%s\n", t->variants[i].name);
+		theme_free(t);
+	} else if (strcmp(what, "accents") == 0) {
+		Selection s;
+
+		if (!selection_load(&s, nullptr, nullptr, false))
+			return;
+		names = theme_accents(s.palette, &n);
+		selection_free(&s);
+	} else if (strcmp(what, "wallpapers") == 0) {
+		char dir[TS_PATH_MAX];
+		Wallpaper *list;
+
+		wallpaper_dir(dir, sizeof(dir));
+		list = wallpaper_list(dir, choice("theme"), current_mode(), &n);
+		for (size_t i = 0; i < n; i++)
+			printf("%s\n", list[i].label);
+		wallpaper_list_free(list, n);
+		return;
+	} else if (strcmp(what, "vars") == 0) {
+		Selection s;
+		KV *vars;
+
+		if (!selection_load(&s, nullptr, nullptr, false))
+			return;
+		vars = build_vars(&s);
+		for (size_t i = 0; i < vars->len; i++)
+			printf("%s\n", vars->items[i].key);
+		kv_free(vars);
+		selection_free(&s);
+		return;
+	} else {
+		argerr("usage: %s list themes|variants [theme]|modes|accents|apps|wallpapers|vars",
+		       get_name());
+	}
+
 	for (size_t i = 0; i < n; i++)
 		printf("%s\n", names[i]);
 	free_words(names, n);
 }
 
-static void
-cmd_module_current(const char *config_root, char **args, int nargs)
-{
-	char *current;
-	Theme *t;
-	bool found = false;
-
-	if (!(current = read_state())) {
-		printf("none\n");
-		return;
-	}
-
-	if (!(t = theme_resolve(config_root, current)))
-		die("current theme '%s' no longer exists", current);
-
-	for (size_t i = 0; i < t->nmodules; i++) {
-		if (nargs == 0) {
-			printf("%s = %s\n", t->modules[i].type, t->modules[i].name);
-		} else if (strcmp(t->modules[i].type, args[0]) == 0) {
-			printf("%s\n", t->modules[i].name);
-			found = true;
-			break;
-		}
-	}
-	if (nargs > 0 && !found)
-		printf("none\n");
-
-	theme_free(t);
-	free(current);
-}
-
-/* Not saved: the next plain apply uses the theme file's preset again. */
-static void
-cmd_module_set(const char *config_root, char **args, int nargs)
-{
-	char *current;
-	Theme *t;
-
-	if (nargs != 2)
-		module_usage();
-
-	if (!(current = read_state()))
-		die("no theme applied yet; run `%s <name>` first", get_name());
-
-	if (!(t = theme_resolve(config_root, current)))
-		die("current theme '%s' no longer exists", current);
-
-	theme_override_module(t, config_root, args[0], args[1]);
-	render_theme(config_root, t);
-	printf("applied theme '%s' with %s = %s\n", current, args[0], args[1]);
-
-	theme_free(t);
-	free(current);
-}
-
-static void
-cmd_module(const char *config_root, char **args, int nargs)
-{
-	if (nargs < 1)
-		module_usage();
-
-	if (strcmp(args[0], "list") == 0)
-		cmd_module_list(config_root, args + 1, nargs - 1);
-	else if (strcmp(args[0], "current") == 0)
-		cmd_module_current(config_root, args + 1, nargs - 1);
-	else if (strcmp(args[0], "set") == 0)
-		cmd_module_set(config_root, args + 1, nargs - 1);
-	else
-		module_usage();
-}
-
 int
 main(int argc, char *argv[])
 {
-	char config_root[TS_PATH_MAX], path[TS_PATH_MAX];
 	char *wallpaper;
-	int ai;
+	char **args;
+	int ai, nargs;
 
 	set_name(argv[0]);
-
 	config_root_path(config_root, sizeof(config_root));
-	for (ai = 1; ai < argc; ai++) {
-		if (strcmp(argv[ai], "--config") == 0 && ai + 1 < argc)
-			pathf(config_root, sizeof(config_root), "%s", argv[++ai]);
-		else if (strcmp(argv[ai], "-f") == 0 || strcmp(argv[ai], "--force") == 0)
-			force = true;
-		else if (strcmp(argv[ai], "-v") == 0 || strcmp(argv[ai], "--verbose") == 0)
-			verbose = true;
-		else
-			break;
-	}
 
-	/* for palette generators and reload commands */
+	for (ai = 1; ai < argc; ai++) {
+		if (strcmp(argv[ai], "--config") == 0) {
+			if (++ai >= argc)
+				argerr("--config needs a directory");
+			pathf(config_root, sizeof(config_root), "%s", argv[ai]);
+		} else if (strcmp(argv[ai], "-f") == 0 || strcmp(argv[ai], "--force") == 0) {
+			force = true;
+		} else if (strcmp(argv[ai], "-v") == 0 || strcmp(argv[ai], "--verbose") == 0) {
+			verbose = true;
+		} else if (strcmp(argv[ai], "-h") == 0 || strcmp(argv[ai], "--help") == 0) {
+			usage();
+			return 0;
+		} else if (strcmp(argv[ai], "--version") == 0) {
+			printf("loom %s\n", VERSION);
+			return 0;
+		} else if (argv[ai][0] == '-') {
+			argerr("unknown option '%s'", argv[ai]);
+		} else {
+			break;
+		}
+	}
+	args = argv + ai + 1;
+	nargs = argc - ai - 1;
+
+	config = config_load(config_root);
+	state = state_load();
+
+	/* for generated themes, before anything else runs */
 	if ((wallpaper = wallpaper_current())) {
 		setenv("LOOM_WALLPAPER", wallpaper, 1);
 		free(wallpaper);
 	}
 
-	if (ai >= argc) {
-		pick_and_apply(config_root, nullptr, 0);
-		return 0;
-	}
-
-	if (strcmp(argv[ai], "-h") == 0 || strcmp(argv[ai], "--help") == 0) {
-		usage();
-		return 0;
-	}
-
-	if (strcmp(argv[ai], "--list") == 0) {
-		char **names;
-		size_t n;
-
-		pathf(path, sizeof(path), "%s/themes", config_root);
-		names = list_conf_basenames(path, &n);
-		for (size_t i = 0; i < n; i++)
-			printf("%s\n", names[i]);
-		free_words(names, n);
-		return 0;
-	}
-
-	if (strcmp(argv[ai], "--current") == 0) {
-		char *cur = read_state();
-
-		printf("%s\n", cur ? cur : "none");
-		free(cur);
-		return 0;
-	}
-
-	if (strcmp(argv[ai], "wallpaper") == 0) {
-		cmd_wallpaper(config_root, argv + ai + 1, argc - ai - 1);
-		return 0;
-	}
-
-	if (strcmp(argv[ai], "module") == 0) {
-		cmd_module(config_root, argv + ai + 1, argc - ai - 1);
-		return 0;
-	}
-
-	pathf(path, sizeof(path), "%s/themes/%s.conf", config_root, argv[ai]);
-	if (access(path, F_OK) == 0)
-		apply_theme(config_root, argv[ai]);
+	if (ai >= argc)
+		cmd_choose((char *[]){ (char *)"theme" }, 1);
+	else if (is_setter(argv[ai]))
+		cmd_choose(argv + ai, argc - ai);
+	else if (strcmp(argv[ai], "wallpaper") == 0)
+		cmd_wallpaper(args, nargs);
+	else if (strcmp(argv[ai], "apply") == 0 && nargs == 0)
+		apply();
+	else if (strcmp(argv[ai], "reset") == 0 && nargs == 0)
+		cmd_reset();
+	else if (strcmp(argv[ai], "set") == 0)
+		cmd_set(args, nargs);
+	else if (strcmp(argv[ai], "get") == 0)
+		cmd_get(args, nargs);
+	else if (strcmp(argv[ai], "status") == 0)
+		cmd_status(args, nargs);
+	else if (strcmp(argv[ai], "preview") == 0)
+		cmd_preview(args, nargs);
+	else if (strcmp(argv[ai], "list") == 0)
+		cmd_list(args, nargs);
 	else
-		pick_and_apply(config_root, argv + ai, argc - ai);
+		argerr("unknown command '%s'", argv[ai]);
 
+	kv_free(state);
+	ini_free(config);
 	return 0;
 }

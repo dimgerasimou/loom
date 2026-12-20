@@ -1,142 +1,94 @@
 #compdef loom
-# loom(1) completion
 # See LICENSE file for copyright and license details.
 
-_loom_config_root() {
-	if [[ -n $XDG_CONFIG_HOME ]]; then
-		print -r -- "$XDG_CONFIG_HOME/loom"
-	else
-		print -r -- "$HOME/.config/loom"
-	fi
-}
-
-_loom_themes() {
-	local dir=$1
-	print -rl -- "$dir"/themes/*.conf(N:t:r)
-}
-
-_loom_module_types() {
-	local dir=$1
-	print -rl -- "$dir"/modules/*(N/:t)
-}
-
-_loom_module_presets() {
-	local dir=$1 type=$2
-	print -rl -- "$dir"/modules/$type/*(N/:t)
-}
-
-_loom_complete_options() {
-	local -a opts
-	opts=(
-		'-h:show help'
-		'--help:show help'
-		'--list:list configured themes'
-		'--current:print current theme'
-		'--config:use a different config directory'
-		'-f:rewrite and reload every app'
-		'--force:rewrite and reload every app'
-		'-v:print what is written or skipped'
-		'--verbose:print what is written or skipped'
-	)
-	# note: tag deliberately isn't "options" - zsh's _describe special-cases
-	# that name and hides matches until the current word starts with "-"
-	_describe -t flags 'option' opts
-}
-
-_loom_complete_commands() {
-	local -a cmds
-	cmds=(
-		'wallpaper:install a wallpaper and re-apply the current theme'
-		'module:inspect or override a module'
-	)
-	_describe -t commands 'command' cmds
-}
-
-_loom_complete_themes() {
-	local -a themes
-	themes=(${(f)"$(_loom_themes "$config_root")"})
-	_describe -t themes 'theme' themes
-}
-
-_loom_complete_wallpapers() {
-	local dir
-	local -a walls
-	dir=$(sed -n 's/^[[:space:]]*dir[[:space:]]*=[[:space:]]*//p' "$config_root/wallpaper.conf" 2>/dev/null | tail -n1)
-	dir=${dir%%[[:space:]]#}
-	[[ -n $dir ]] || dir=$config_root/wallpapers
-	dir=${dir/#\~/$HOME}
-	walls=(
-		"$dir"/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
-		"$dir"/*/*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(N)
-	)
-	_alternative \
-		'flags:option:((--output\:"set the wallpaper on one output" --current\:"print the current wallpaper"))' \
-		'wallpapers:wallpaper:{compadd "$expl[@]" -f -a walls}' \
-		'files:image:_files -g "*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)"'
-}
-
-_loom_complete_module_commands() {
-	local -a subs
-	subs=(
-		'list:list module types, or presets under one'
-		'current:print the active preset(s)'
-		'set:one-shot override of a module type'
-	)
-	_describe -t commands 'module command' subs
+_loom_list() {
+	local -a lines
+	lines=("${(@f)$(loom $_loom_opts list "$@" 2>/dev/null)}")
+	reply=(${lines:#})
 }
 
 _loom() {
-	local config_root
-	config_root=$(_loom_config_root)
+	local -a _loom_opts reply
+	local setters=(theme variant mode accent)
+	local commands=(
+		'theme:pick a theme'
+		'variant:pick a variant'
+		'mode:switch between dark and light'
+		'accent:pick the accent'
+		'wallpaper:pick or set a wallpaper'
+		'apply:render everything again'
+		'reset:go back to config.ini'
+		'set:set a variable'
+		'get:print one variable'
+		'status:print the current choices'
+		'preview:show a palette'
+		'list:print themes, variants, accents...'
+	)
+	local i=2
 
-	# --config must come first, right after the binary name
-	local start=2
-	if [[ $words[2] == --config ]]; then
-		[[ -n $words[3] ]] && config_root=$words[3]
-		start=4
-	fi
+	while (( i < CURRENT )); do
+		case $words[i] in
+		--config) _loom_opts=(--config $words[i+1]); (( i += 2 )) ;;
+		-*) (( i++ )) ;;
+		*) break ;;
+		esac
+	done
 
 	if [[ $words[CURRENT-1] == --config ]]; then
 		_files -/
 		return
 	fi
 
-	if ((CURRENT == start)); then
-		_alternative \
-			'flags:option:_loom_complete_options' \
-			'commands:command:_loom_complete_commands' \
-			'themes:theme:_loom_complete_themes'
+	if (( CURRENT == i )); then
+		_describe 'command' commands
+		compadd -- -f --force -v --verbose --config -h --help --version
 		return
 	fi
 
-	case $words[start] in
-	wallpaper)
-		((CURRENT == start + 1)) && _loom_complete_wallpapers
-		return
-		;;
-	module)
-		if ((CURRENT == start+1)); then
-			_loom_complete_module_commands
-			return
-		fi
-		local -a types
-		types=(${(f)"$(_loom_module_types "$config_root")"})
-		case $words[start+1] in
-		list | current)
-			if ((CURRENT == start+2)); then
-				_describe -t types 'module type' types
-			fi
-			;;
-		set)
-			if ((CURRENT == start+2)); then
-				_describe -t types 'module type' types
-			elif ((CURRENT == start+3)); then
-				local -a presets
-				presets=(${(f)"$(_loom_module_presets "$config_root" "$words[start+2]")"})
-				_describe -t presets 'preset' presets
-			fi
-			;;
+	local cmd=$words[i] n=$(( CURRENT - i )) prev=$words[CURRENT-1]
+
+	case $cmd in
+	theme|variant|mode|accent)
+		compadd -a setters
+		case $prev in
+		theme) _loom_list themes; compadd -a reply ;;
+		variant) _loom_list variants; compadd -a reply ;;
+		mode) compadd dark light toggle ;;
+		accent) _loom_list accents; compadd -a reply ;;
 		esac
+		;;
+	wallpaper)
+		if (( n == 1 )); then
+			compadd -- --output --current
+			_loom_list wallpapers
+			compadd -f -a reply
+			_files -g '*.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)(-.)'
+		fi
+		;;
+	set)
+		if (( n == 1 )); then
+			compadd -- --all --dark --light
+			_loom_list vars; compadd -a reply
+		elif (( n == 2 )) && [[ $prev == -* ]]; then
+			_loom_list vars; compadd -a reply
+		fi
+		;;
+	status)
+		(( n == 1 )) && compadd -- --json
+		;;
+	preview)
+		if (( n == 1 )); then
+			_loom_list themes; compadd -a reply
+		elif (( n == 2 )); then
+			_loom_list variants $prev; compadd -a reply
+		fi
+		;;
+	list)
+		if (( n == 1 )); then
+			compadd themes variants modes accents apps wallpapers vars
+		elif (( n == 2 )) && [[ $prev == variants ]]; then
+			_loom_list themes; compadd -a reply
+		fi
 		;;
 	esac
 }

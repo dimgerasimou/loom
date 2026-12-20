@@ -1,63 +1,16 @@
 # loom(1) completion
 # See LICENSE file for copyright and license details.
 
-_loom_config_root()
+_loom_list()
 {
-	if [[ -n $XDG_CONFIG_HOME ]]; then
-		printf '%s/loom' "$XDG_CONFIG_HOME"
-	else
-		printf '%s/.config/loom' "$HOME"
-	fi
+	loom "${_loom_opts[@]}" list "$@" 2>/dev/null
 }
 
-_loom_themes()
+_loom_add()
 {
-	local dir=$1 f
-	for f in "$dir"/themes/*.conf; do
-		[[ -e $f ]] || continue
-		f=${f##*/}
-		printf '%s\n' "${f%.conf}"
-	done
-}
-
-_loom_wallpaper_dir()
-{
-	local dir
-	dir=$(sed -n 's/^[[:space:]]*dir[[:space:]]*=[[:space:]]*//p' "$1/wallpaper.conf" 2>/dev/null | tail -n1)
-	dir=${dir%"${dir##*[![:space:]]}"}
-	[[ -n $dir ]] || dir=$1/wallpapers
-	printf '%s' "${dir/#\~/$HOME}"
-}
-
-_loom_wallpapers()
-{
-	local dir f ext
-	dir=$(_loom_wallpaper_dir "$1")
-	for ext in jpg jpeg png webp bmp gif tif tiff; do
-		for f in "$dir"/*."$ext" "$dir"/*/*."$ext"; do
-			[[ -e $f ]] || continue
-			printf '%s\n' "$f"
-		done
-	done
-}
-
-_loom_module_types()
-{
-	local dir=$1 d
-	for d in "$dir"/modules/*/; do
-		[[ -d $d ]] || continue
-		d=${d%/}
-		printf '%s\n' "${d##*/}"
-	done
-}
-
-_loom_module_presets()
-{
-	local dir=$1 type=$2 d
-	for d in "$dir"/modules/"$type"/*/; do
-		[[ -d $d ]] || continue
-		d=${d%/}
-		printf '%s\n' "${d##*/}"
+	local w
+	while IFS= read -r w; do
+		[[ $w == "$cur"* ]] && COMPREPLY+=("$w")
 	done
 }
 
@@ -66,59 +19,73 @@ _loom()
 	local cur prev words cword
 	_init_completion || return
 
-	local config_root
-	config_root=$(_loom_config_root)
+	local setters="theme variant mode accent"
+	local commands="$setters wallpaper apply reset set get status preview list"
+	local -a _loom_opts=()
+	local i=1
 
-	# --config must come first, right after the binary name
-	local start=1
-	if [[ ${words[1]} == --config ]]; then
-		if [[ -n ${words[2]} ]]; then
-			config_root=${words[2]}
-		fi
-		start=3
-	fi
+	while ((i < cword)); do
+		case ${words[i]} in
+		--config) _loom_opts=(--config "${words[i + 1]}"); ((i += 2)) ;;
+		-*) ((i++)) ;;
+		*) break ;;
+		esac
+	done
 
 	if [[ $prev == --config ]]; then
 		_filedir -d
 		return
 	fi
 
-	if ((cword == start)); then
-		COMPREPLY=($(compgen -W "-h --help -f --force -v --verbose --list --current --config wallpaper module $(_loom_themes "$config_root")" -- "$cur"))
+	if ((cword == i)); then
+		COMPREPLY=($(compgen -W "$commands -f --force -v --verbose --config -h --help --version" -- "$cur"))
 		return
 	fi
 
-	case ${words[start]} in
+	local cmd=${words[i]} n=$((cword - i))
+
+	case $cmd in
+	theme | variant | mode | accent)
+		COMPREPLY=($(compgen -W "$setters" -- "$cur"))
+		case $prev in
+		theme) _loom_add < <(_loom_list themes) ;;
+		variant) _loom_add < <(_loom_list variants) ;;
+		mode) COMPREPLY+=($(compgen -W "dark light toggle" -- "$cur")) ;;
+		accent) _loom_add < <(_loom_list accents) ;;
+		esac
+		;;
 	wallpaper)
-		if ((cword == start + 1)); then
-			local w
+		if ((n == 1)); then
 			COMPREPLY=($(compgen -W "--output --current" -- "$cur"))
-			while IFS= read -r w; do
-				[[ $w == "$cur"* ]] && COMPREPLY+=("$w")
-			done < <(_loom_wallpapers "$config_root")
+			_loom_add < <(_loom_list wallpapers)
 			compopt -o filenames
 			_filedir '@(jpg|jpeg|png|webp|bmp|gif|tif|tiff|JPG|JPEG|PNG)'
 		fi
 		;;
-	module)
-		if ((cword == start + 1)); then
-			COMPREPLY=($(compgen -W "list current set" -- "$cur"))
-			return
+	set)
+		if ((n == 1)); then
+			COMPREPLY=($(compgen -W "--all --dark --light" -- "$cur"))
+			_loom_add < <(_loom_list vars)
+		elif ((n == 2)) && [[ $prev == -* ]]; then
+			_loom_add < <(_loom_list vars)
 		fi
-		case ${words[start + 1]} in
-		list | current)
-			if ((cword == start + 2)); then
-				COMPREPLY=($(compgen -W "$(_loom_module_types "$config_root")" -- "$cur"))
-			fi
-			;;
-		set)
-			if ((cword == start + 2)); then
-				COMPREPLY=($(compgen -W "$(_loom_module_types "$config_root")" -- "$cur"))
-			elif ((cword == start + 3)); then
-				COMPREPLY=($(compgen -W "$(_loom_module_presets "$config_root" "${words[start + 2]}")" -- "$cur"))
-			fi
-			;;
-		esac
+		;;
+	status)
+		((n == 1)) && COMPREPLY=($(compgen -W "--json" -- "$cur"))
+		;;
+	preview)
+		if ((n == 1)); then
+			_loom_add < <(_loom_list themes)
+		elif ((n == 2)); then
+			_loom_add < <(_loom_list variants "$prev")
+		fi
+		;;
+	list)
+		if ((n == 1)); then
+			COMPREPLY=($(compgen -W "themes variants modes accents apps wallpapers vars" -- "$cur"))
+		elif ((n == 2)) && [[ $prev == variants ]]; then
+			_loom_add < <(_loom_list themes)
+		fi
 		;;
 	esac
 } &&
