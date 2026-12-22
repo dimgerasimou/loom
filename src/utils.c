@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -221,6 +222,44 @@ expand_home(const char *path)
 	memcpy(out, home, homelen);
 	memcpy(out + homelen, path + 1, restlen + 1);
 	return out;
+}
+
+char **
+expand_path(const char *path, size_t *out_n)
+{
+	const char *star = strrchr(path, '*');
+	const char *rest;
+	char pattern[TS_PATH_MAX];
+	char **paths = nullptr;
+	size_t n = 0, cap = 0;
+	glob_t g;
+
+	*out_n = 0;
+	if (!star) {
+		push_word(&paths, &n, &cap, path);
+		*out_n = n;
+		return paths;
+	}
+
+	rest = strchr(star, '/');
+	if (!rest)
+		rest = star + strlen(star);
+	pathf(pattern, sizeof(pattern), "%.*s", (int)(rest - path), path);
+
+	if (glob(pattern, 0, nullptr, &g) == 0) {
+		for (size_t i = 0; i < g.gl_pathc; i++) {
+			char full[TS_PATH_MAX];
+
+			if (!is_dir(g.gl_pathv[i]))
+				continue;
+			pathf(full, sizeof(full), "%s%s", g.gl_pathv[i], rest);
+			push_word(&paths, &n, &cap, full);
+		}
+		globfree(&g);
+	}
+
+	*out_n = n;
+	return paths;
 }
 
 int

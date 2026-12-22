@@ -23,6 +23,7 @@ static void  collect(const char *dir, const char *rel, char ***out, size_t *n, s
 static char *substitute_strict(const char *text, const KV *vars, const char *app,
                                const char *what);
 static bool  installed(const App *a, const char *dir);
+static void  add_file(Rendered *r, const char *target, const char *content);
 static bool  same_content(const char *path, const char *content);
 
 static bool
@@ -240,11 +241,17 @@ static bool
 installed(const App *a, const char *dir)
 {
 	if (!a->nrequires) {
-		if (!is_dir(dir)) {
+		size_t n;
+		char **dirs = expand_path(dir, &n);
+		bool found = false;
+
+		for (size_t i = 0; i < n; i++)
+			found = found || is_dir(dirs[i]);
+		free_words(dirs, n);
+
+		if (!found)
 			vinfo("%s: %s doesn't exist, skipping", a->name, dir);
-			return false;
-		}
-		return true;
+		return found;
 	}
 
 	for (size_t i = 0; i < a->nrequires; i++) {
@@ -269,6 +276,15 @@ installed(const App *a, const char *dir)
 	return true;
 }
 
+static void
+add_file(Rendered *r, const char *target, const char *content)
+{
+	r->files = erealloc(r->files, (r->nfiles + 1) * sizeof(*r->files));
+	r->files[r->nfiles].target = estrdup(target);
+	r->files[r->nfiles].content = estrdup(content);
+	r->nfiles++;
+}
+
 Rendered *
 app_render(const App *a, const KV *vars)
 {
@@ -291,24 +307,31 @@ app_render(const App *a, const KV *vars)
 
 	r = ecalloc(1, sizeof(Rendered));
 	r->name = estrdup(a->name);
-	if (a->nfiles)
-		r->files = ecalloc(a->nfiles, sizeof(*r->files));
 
 	for (size_t i = 0; i < a->nfiles; i++) {
-		char *content, *target;
+		char *raw, *content, *target, *path;
+		char **paths;
+		size_t npaths;
 
-		if (!(content = read_file(a->files[i].src)))
+		if (!(raw = read_file(a->files[i].src)))
 			die("%s: could not read %s; nothing was changed", a->name,
 			    a->files[i].src);
 
 		target = substitute_strict(a->files[i].target, vars, a->name, "a target");
-		r->files[r->nfiles].target = expand_home(target);
-		r->files[r->nfiles].content =
-		    substitute_strict(content, vars, a->name, a->files[i].src);
-		r->nfiles++;
+		path = expand_home(target);
+		content = substitute_strict(raw, vars, a->name, a->files[i].src);
 
-		free(target);
+		paths = expand_path(path, &npaths);
+		if (!npaths)
+			vinfo("%s: nothing matches %s, skipping", a->name, path);
+		for (size_t j = 0; j < npaths; j++)
+			add_file(r, paths[j], content);
+
+		free_words(paths, npaths);
 		free(content);
+		free(path);
+		free(target);
+		free(raw);
 	}
 
 	if (a->reload)

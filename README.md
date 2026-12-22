@@ -177,6 +177,14 @@ enabled  = yes
 theme.json = /var/lib/qsgreet/theme/theme.json
 ```
 
+A `*` in the folders of `dir` or of a target writes to every folder that
+matches, for apps that keep several profiles:
+
+```ini
+# apps/zen/app.ini: every Zen profile
+dir = ~/.config/zen/*.*
+```
+
 ## Templates
 
 A template is the file as it should look, with `@name@` where a value

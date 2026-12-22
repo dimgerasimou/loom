@@ -45,6 +45,13 @@ void   free_words(char **words, size_t n);
 /* Returns path with a leading "~/" replaced by $HOME, newly allocated. */
 char *expand_home(const char *path);
 
+/*
+ * The paths a path with "*" in its folders stands for, sorted; the part
+ * after the last such folder doesn't have to exist. A path without "*"
+ * stands for itself. Free with free_words().
+ */
+char **expand_path(const char *path, size_t *out_n);
+
 /* Creates the parent directories of path. Returns 0, or -1 on error. */
 [[nodiscard]] int ensure_parent_dirs(const char *path);
 
