@@ -17,6 +17,7 @@ typedef struct {
 
 KV         *kv_create(void);
 void        kv_free(KV *kv);
+KV         *kv_copy(const KV *kv);
 
 /* Sets key to val, overwriting any existing entry. Both are copied. */
 void        kv_set(KV *kv, const char *key, const char *val);

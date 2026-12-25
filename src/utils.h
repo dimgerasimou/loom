@@ -75,6 +75,10 @@ bool in_path(const char *cmd);
  * isn't 0. */
 int run_shell(const char *what, const char *cmd);
 
+/* Runs cmd with sh -c and returns what it printed, newly allocated, or
+ * nullptr (after warning) if it could not run or exited non-zero. */
+[[nodiscard]] char *run_shell_capture(const char *what, const char *cmd);
+
 /* Sorts an array of strings. */
 void sort_words(char **words, size_t n);
 

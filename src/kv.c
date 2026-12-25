@@ -45,6 +45,16 @@ kv_free(KV *kv)
 	free(kv);
 }
 
+KV *
+kv_copy(const KV *kv)
+{
+	KV *copy = kv_create();
+
+	for (size_t i = 0; i < kv->len; i++)
+		kv_set(copy, kv->items[i].key, kv->items[i].val);
+	return copy;
+}
+
 void
 kv_set(KV *kv, const char *key, const char *val)
 {

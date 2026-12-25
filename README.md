@@ -86,6 +86,7 @@ output = awww img --outputs "$LOOM_OUTPUT" "$LOOM_WALLPAPER"
 | `[loom]` | `theme`, `mode`, `accent`, `variant.dark`, `variant.light` | Starting choices. A choice made with a command wins until `loom reset`. |
 | `[loom]` | `menu` | Menu command, called with `-p PROMPT`. Default `fuzzel --dmenu`. |
 | `[loom]` | `on_change` | Runs after an apply that wrote anything. |
+| `[loom]` | `vars` | A command that prints more variables, see [Computed variables](#computed-variables). |
 | `[vars]` | any | Your own variables for every template. |
 | `[vars.dark]`, `[vars.light]` | any | Override `[vars]` in one mode. |
 | `[vars.<theme>]`, `[vars.<theme>.<mode>]` | any | Override them for one theme, like `[vars.rose-pine.light]`. |
@@ -175,6 +176,10 @@ enabled  = yes
 [files]
 # one file somewhere else entirely
 theme.json = /var/lib/qsgreet/theme/theme.json
+
+[vars]
+# this app's own value, whatever the config or `loom set` says
+border_width = 2
 ```
 
 A `*` in the folders of `dir` or of a target writes to every folder that
@@ -219,6 +224,22 @@ Templates also see `mode`, `theme`, `theme_name`, `variant`, `accent_name`,
 sources win: these, the theme, `[vars]`, `[vars.<mode>]`,
 `[vars.<theme>]`, `[vars.<theme>.<mode>]`. A variable that isn't set stops
 the apply before anything is written.
+
+### Computed variables
+
+`[loom] vars` is a command that runs before every apply and prints
+`name = value` lines, for values that have to be worked out, like a text
+colour that suits the wallpaper:
+
+```ini
+[loom]
+vars = sh ~/.config/loom/scripts/lock-text @mode@ @fg|raw@ @bg|raw@
+```
+
+It can use the other variables, and sees the same `LOOM_` environment as
+the hooks (see [Desktop integration](#desktop-integration)). A variable
+you set yourself wins over a printed one. If the command fails, nothing
+is written.
 
 ## Commands
 

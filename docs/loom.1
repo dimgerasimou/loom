@@ -188,6 +188,14 @@ and the choices on its standard input; the default is
 .BR "fuzzel \-\-dmenu" .
 .B on_change
 runs after an apply that wrote anything.
+.B vars
+is a command that runs before every apply and prints more variables, one
+.B name = value
+per line.
+It can use other variables as
+.BR @name@ ;
+one set by the user wins over a printed one, and if it fails nothing is
+written.
 .TP
 .B [vars]
 Variables for every template: fonts, sizes, opacity, theme names.
@@ -332,6 +340,13 @@ Where the files go, instead of
 .B enabled
 .B no
 skips the app.
+.TP
+.B [vars]
+.IB name " = " value
+lines: variables for this app's files only.
+They win over the config and
+.BR "loom set" ,
+so an app can keep a value the rest follow.
 .TP
 .B [files]
 .IB file " = " target

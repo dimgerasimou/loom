@@ -464,6 +464,28 @@ run_shell(const char *what, const char *cmd)
 	return rc;
 }
 
+char *
+run_shell_capture(const char *what, const char *cmd)
+{
+	FILE *f = popen(cmd, "r");
+	char *out;
+	int rc;
+
+	if (!f) {
+		warn("%s: could not run '%s':", what, cmd);
+		return nullptr;
+	}
+
+	out = slurp_fd(fileno(f));
+	if ((rc = pclose(f)) != 0) {
+		warn("%s: '%s' failed", what, cmd);
+		free(out);
+		return nullptr;
+	}
+
+	return out;
+}
+
 static int
 cmp_str(const void *a, const void *b)
 {

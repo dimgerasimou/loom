@@ -66,6 +66,7 @@ static bool        selection_load(Selection *s, const char *theme, const char *v
                                   bool required);
 static void        selection_free(Selection *s);
 static KV         *build_vars(const Selection *s);
+static void        add_command_vars(KV *vars);
 static void        export_env(const Selection *s);
 static void        apply(void);
 static char       *pick(char *const *items, size_t n, const char *prompt);
@@ -267,7 +268,38 @@ build_vars(const Selection *s)
 	return vars;
 }
 
-/* For reload commands, on_change and the wallpaper commands. */
+/* Runs [loom] vars and adds the "name = value" lines it prints. What is
+ * already set wins, so a value can still be fixed in config.ini. */
+static void
+add_command_vars(KV *vars)
+{
+	const char *template = choice("vars");
+	char *cmd, *out, *missing = nullptr;
+	const KV *printed;
+	Ini *ini;
+
+	if (!template || !*template)
+		return;
+
+	cmd = template_substitute_check(template, vars, &missing);
+	if (missing)
+		die("[loom] vars uses @%s@, which is not set; nothing was changed", missing);
+	if (!(out = run_shell_capture("vars", cmd)))
+		die("[loom] vars failed; nothing was changed");
+
+	ini = ini_parse(out, "[loom] vars");
+	if ((printed = ini_section(ini, "")))
+		for (size_t i = 0; i < printed->len; i++)
+			if (!kv_get(vars, printed->items[i].key))
+				kv_set(vars, printed->items[i].key, printed->items[i].val);
+	template_resolve(vars);
+
+	ini_free(ini);
+	free(out);
+	free(cmd);
+}
+
+/* For commands loom runs. */
 static void
 export_env(const Selection *s)
 {
@@ -293,8 +325,9 @@ apply(void)
 	KV *vars;
 
 	selection_load(&s, nullptr, nullptr, true);
-	vars = build_vars(&s);
 	export_env(&s);
+	vars = build_vars(&s);
+	add_command_vars(vars);
 
 	names = app_list(config_root, &napps);
 	if (!napps)
@@ -786,6 +819,12 @@ cmd_get(char **args, int nargs)
 
 	pathf(macro, sizeof(macro), "@%s@", args[0]);
 	out = template_substitute(macro, vars);
+	if (template_find_macro(out)) {
+		free(out);
+		export_env(&s);
+		add_command_vars(vars);
+		out = template_substitute(macro, vars);
+	}
 	if ((left = template_find_macro(out)))
 		die("'%s' is not set", left);
 

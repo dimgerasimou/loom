@@ -22,6 +22,7 @@ static bool  skipped_name(const char *name);
 static void  collect(const char *dir, const char *rel, char ***out, size_t *n, size_t *cap);
 static char *substitute_strict(const char *text, const KV *vars, const char *app,
                                const char *what);
+static KV   *own_vars(const App *a, const KV *vars);
 static bool  installed(const App *a, const char *dir);
 static void  add_file(Rendered *r, const char *target, const char *content);
 static bool  same_content(const char *path, const char *content);
@@ -136,7 +137,7 @@ app_load(const char *config_root, const char *name)
 	for (size_t i = 0; i < ini->len; i++) {
 		const char *sec = ini->sections[i].name;
 
-		if (*sec && strcmp(sec, "files") != 0)
+		if (*sec && strcmp(sec, "files") != 0 && strcmp(sec, "vars") != 0)
 			warn("%s: ignoring unknown section [%s]", path, sec);
 	}
 
@@ -169,6 +170,9 @@ app_load(const char *config_root, const char *name)
 
 	collect(dir, "", &rels, &nrels, &cap);
 	sort_words(rels, nrels);
+
+	if (ini_section(ini, "vars"))
+		a->vars = kv_copy(ini_section(ini, "vars"));
 
 	files = ini_section(ini, "files");
 	a->files = nrels ? ecalloc(nrels, sizeof(*a->files)) : nullptr;
@@ -207,6 +211,8 @@ app_free(App *a)
 	free(a->dir);
 	free(a->reload);
 	free_words(a->requires, a->nrequires);
+	if (a->vars)
+		kv_free(a->vars);
 	for (size_t i = 0; i < a->nfiles; i++) {
 		free(a->files[i].src);
 		free(a->files[i].target);
@@ -235,6 +241,17 @@ substitute_strict(const char *text, const KV *vars, const char *app,
 		    "nothing was changed", app, what, leftover);
 
 	return out;
+}
+
+static KV *
+own_vars(const App *a, const KV *vars)
+{
+	KV *own = kv_copy(vars);
+
+	for (size_t i = 0; a->vars && i < a->vars->len; i++)
+		kv_set(own, a->vars->items[i].key, a->vars->items[i].val);
+	template_resolve(own);
+	return own;
 }
 
 static bool
@@ -286,21 +303,24 @@ add_file(Rendered *r, const char *target, const char *content)
 }
 
 Rendered *
-app_render(const App *a, const KV *vars)
+app_render(const App *a, const KV *loom_vars)
 {
 	char *dir, *expanded;
 	Rendered *r;
+	KV *vars;
 
 	if (!a->enabled) {
 		vinfo("%s: disabled, skipping", a->name);
 		return nullptr;
 	}
 
+	vars = own_vars(a, loom_vars);
 	dir = substitute_strict(a->dir, vars, a->name, "dir");
 	expanded = expand_home(dir);
 	free(dir);
 	if (!installed(a, expanded)) {
 		free(expanded);
+		kv_free(vars);
 		return nullptr;
 	}
 	free(expanded);
@@ -337,6 +357,7 @@ app_render(const App *a, const KV *vars)
 	if (a->reload)
 		r->reload = substitute_strict(a->reload, vars, a->name, "reload");
 
+	kv_free(vars);
 	return r;
 }
 

@@ -11,7 +11,7 @@
 
 static const char *const loom_keys[] = {
 	"theme", "mode", "accent", "variant.dark", "variant.light", "menu",
-	"on_change", nullptr
+	"on_change", "vars", nullptr
 };
 
 static const char *const wallpaper_keys[] = { "dir", "set", "output", nullptr };

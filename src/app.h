@@ -22,6 +22,7 @@ typedef struct {
 	char    *reload;
 	char   **requires;
 	size_t   nrequires;
+	KV      *vars;     /* win over loom's in this app's files; may be nullptr */
 	AppFile *files;
 	size_t   nfiles;
 } App;
