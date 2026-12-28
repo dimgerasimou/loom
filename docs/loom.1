@@ -110,6 +110,15 @@ A value that breaks a template is not kept:
 .BR "loom set opacity 0.7" ,
 .BR "loom set \-\-all border @accent@" .
 .TP
+.BR app " \fIname\fP " on | off
+Theme an app, or leave its files as they are.
+Wins over
+.B enabled
+in its
+.I app.ini
+until
+.BR "loom reset" .
+.TP
 .BI get " name\fR[\fP|filters\fR]\fP"
 Print one variable, for scripts:
 .BR "loom get accent" ,
@@ -128,11 +137,20 @@ Print a palette, with colour swatches on a terminal.
 .BR list " " themes | variants " [\fItheme\fP]|" modes | accents | apps | wallpapers | vars
 Print one name per line.
 .TP
-.BR list " " themes | accents | wallpapers " " \-\-json
+.BR list " " themes | accents | apps | wallpapers | vars " " \-\-json
 Print them as a JSON array on one line, for programs that show them:
 themes with the colours of every variant, accents with their colour,
 wallpapers with their file, and which one is
-.BR current .
+.BR current ;
+apps with whether they are
+.B enabled
+and
+.BR installed ;
+variables of the config and of
+.B loom set
+with their value in each mode, and whether it was
+.B chosen
+with a command.
 A generated theme has no variants there unless it is the one in use.
 .SH OPTIONS
 .TP

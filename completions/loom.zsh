@@ -19,6 +19,7 @@ _loom() {
 		'apply:render everything again'
 		'reset:go back to config.ini'
 		'set:set a variable'
+		'app:theme an app or leave it as it is'
 		'get:print one variable'
 		'status:print the current choices'
 		'preview:show a palette'
@@ -73,6 +74,13 @@ _loom() {
 			_loom_list vars; compadd -a reply
 		fi
 		;;
+	app)
+		if (( n == 1 )); then
+			_loom_list apps; compadd -a reply
+		elif (( n == 2 )); then
+			compadd on off
+		fi
+		;;
 	status)
 		(( n == 1 )) && compadd -- --json
 		;;
@@ -88,7 +96,7 @@ _loom() {
 			compadd themes variants modes accents apps wallpapers vars
 		elif (( n == 2 )) && [[ $prev == variants ]]; then
 			_loom_list themes; compadd -a reply
-		elif (( n == 2 )) && [[ $prev == (themes|accents|wallpapers) ]]; then
+		elif (( n == 2 )) && [[ $prev == (themes|accents|apps|wallpapers|vars) ]]; then
 			compadd -- --json
 		fi
 		;;

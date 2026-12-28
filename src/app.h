@@ -46,14 +46,16 @@ char **app_list(const char *config_root, size_t *out_n);
 App *app_load(const char *config_root, const char *name);
 void app_free(App *a);
 
+/* False if a "requires =" word is missing from $PATH (a command) or the disk
+ * (a path), or, without "requires =", if its dir doesn't exist. */
+bool app_installed(const App *a, const KV *vars);
+
 /*
  * Renders every file of a in memory. Targets and reload are substituted
  * too. Dies if any macro is left unresolved: nothing has been written yet,
  * and a literal "@name@" in a live config can take the session down.
  *
- * Returns nullptr if a is disabled, or not installed: a "requires =" word
- * is missing from $PATH (a command) or the disk (a path), or, without
- * "requires =", its dir doesn't exist.
+ * Returns nullptr if a is disabled or not installed.
  */
 Rendered *app_render(const App *a, const KV *vars);
 

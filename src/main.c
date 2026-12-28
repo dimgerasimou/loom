@@ -65,10 +65,13 @@ static const char *accent_for(const Theme *t, const Variant *v);
 static const char *other_mode(const char *mode);
 static bool        selection_load(Selection *s, const char *theme, const char *variant,
                                   bool required);
+static bool        selection_load_mode(Selection *s, const char *mode, const char *theme,
+                                       const char *variant, bool required);
 static void        selection_free(Selection *s);
 static KV         *build_vars(const Selection *s);
 static void        add_command_vars(KV *vars);
 static void        export_env(const Selection *s);
+static App        *load_app(const char *name);
 static void        apply(void);
 static char       *pick(char *const *items, size_t n, const char *prompt);
 static void        wallpaper_dir(char *buf, size_t bufsz);
@@ -82,6 +85,7 @@ static bool        cmd_mode(const char *mode);
 static bool        cmd_accent(const char *name);
 static bool        is_var_name(const char *s);
 static void        cmd_set(char **args, int nargs);
+static void        cmd_app(char **args, int nargs);
 static void        cmd_choose(char **args, int nargs);
 static void        cmd_wallpaper(char **args, int nargs);
 static void        cmd_reset(void);
@@ -91,6 +95,8 @@ static void        cmd_status(char **args, int nargs);
 static void        cmd_preview(char **args, int nargs);
 static void        json_bool(const char *key, bool val);
 static void        json_theme(const char *name, bool current);
+static void        json_vars(void);
+static void        json_apps(void);
 static bool        list_json(const char *what);
 static void        cmd_list(char **args, int nargs);
 
@@ -115,13 +121,14 @@ usage(void)
        "  set [--all|--dark|--light] [name [value]]\n"
        "                        set a variable for the current mode, both or one;\n"
        "                        no value unsets it, no name lists them\n"
+	       "  app name on|off       theme an app, or leave it as it is\n"
 	       "  get name[|filters]    print one variable\n"
 	       "  status [--json]       print the current choices\n"
 	       "  preview [theme [variant]]\n"
 	       "                        show a palette in the terminal\n"
 	       "  list themes|variants|modes|accents|apps|wallpapers|vars\n"
-	       "  list themes|accents|wallpapers --json\n"
-	       "                        with their colours or files, for other programs\n"
+	       "  list themes|accents|apps|wallpapers|vars --json\n"
+	       "                        with their colours, files or values, for other programs\n"
 	       "\n"
 	       "theme, variant, mode and accent can be combined and apply once:\n"
 	       "  %s mode light accent purple\n"
@@ -191,7 +198,13 @@ other_mode(const char *mode)
 static bool
 selection_load(Selection *s, const char *theme, const char *variant, bool required)
 {
-	const char *mode = current_mode();
+	return selection_load_mode(s, current_mode(), theme, variant, required);
+}
+
+static bool
+selection_load_mode(Selection *s, const char *mode, const char *theme,
+                    const char *variant, bool required)
+{
 	const char *accent;
 	char key[32];
 	char **accents;
@@ -331,6 +344,20 @@ export_env(const Selection *s)
 	free(wallpaper);
 }
 
+/* app_load, but `loom app` wins over "enabled =". */
+static App *
+load_app(const char *name)
+{
+	App *a = app_load(config_root, name);
+	char key[256];
+	const char *chosen;
+
+	pathf(key, sizeof(key), "app.%s", name);
+	if (a && (chosen = kv_get(state, key)) && *chosen)
+		a->enabled = strcmp(chosen, "on") == 0;
+	return a;
+}
+
 static void
 apply(void)
 {
@@ -353,7 +380,7 @@ apply(void)
 
 	rendered = napps ? emalloc(napps * sizeof(*rendered)) : nullptr;
 	for (size_t i = 0; i < napps; i++) {
-		App *a = app_load(config_root, names[i]);
+		App *a = load_app(names[i]);
 		Rendered *r = a ? app_render(a, vars) : nullptr;
 
 		if (r)
@@ -696,6 +723,30 @@ cmd_set(char **args, int nargs)
 		state_save(state);
 }
 
+/* Turning an app off leaves its files as they are. */
+static void
+cmd_app(char **args, int nargs)
+{
+	char key[256];
+	bool on;
+	App *a;
+
+	if (nargs != 2 || (strcmp(args[1], "on") != 0 && strcmp(args[1], "off") != 0))
+		argerr("usage: %s app name on|off", get_name());
+	if (!(a = app_load(config_root, args[0])))
+		die("unknown app '%s'", args[0]);
+
+	on = strcmp(args[1], "on") == 0;
+	pathf(key, sizeof(key), "app.%s", args[0]);
+	set_choice(key, on == a->enabled ? nullptr : args[1]);
+	app_free(a);
+
+	if (choice("theme"))
+		apply();
+	else
+		state_save(state);
+}
+
 /* Every choice is made first, so a combined command applies once. */
 static void
 cmd_choose(char **args, int nargs)
@@ -809,7 +860,8 @@ cmd_reset(void)
 		set_choice(keys[i], nullptr);
 	for (size_t i = 0; i < state->len; i++)
 		if (strncmp(state->items[i].key, "vars.", 5) == 0 ||
-		    strncmp(state->items[i].key, "accent.", 7) == 0)
+		    strncmp(state->items[i].key, "accent.", 7) == 0 ||
+		    strncmp(state->items[i].key, "app.", 4) == 0)
 			set_choice(state->items[i].key, nullptr);
 
 	/* through change_mode, so the wallpaper follows */
@@ -1017,6 +1069,115 @@ json_theme(const char *name, bool current)
 	theme_free(t);
 }
 
+/* The variables of the config and of `loom set`, with their value in each
+ * mode, or null for a mode the theme doesn't have. */
+static void
+json_vars(void)
+{
+	static const char *const modes[] = { "dark", "light" };
+	const char *was = current_mode();
+	KV *names = kv_create(), *vars[2] = { nullptr, nullptr }, *kv;
+
+	for (size_t m = 0; m < 2; m++) {
+		char layers[4][TS_PATH_MAX];
+		Selection s;
+
+		if (!selection_load_mode(&s, modes[m], nullptr, nullptr, false))
+			break;
+		if (strcmp(s.variant->mode, modes[m]) == 0) {
+			vars[m] = build_vars(&s);
+			pathf(layers[0], sizeof(layers[0]), "vars");
+			pathf(layers[1], sizeof(layers[1]), "vars.%s", modes[m]);
+			pathf(layers[2], sizeof(layers[2]), "vars.%s", s.theme->name);
+			pathf(layers[3], sizeof(layers[3]), "vars.%s.%s", s.theme->name, modes[m]);
+			for (size_t l = 0; l < 4; l++)
+				if ((kv = ini_section(config, layers[l])))
+					for (size_t i = 0; i < kv->len; i++)
+						kv_set(names, kv->items[i].key, "");
+		}
+		selection_free(&s);
+	}
+	setenv("LOOM_MODE", was, 1);
+
+	for (size_t i = 0; i < state->len; i++) {
+		const char *name = state->items[i].key;
+		const char *dot;
+
+		if (strncmp(name, "vars.", 5) != 0 || !*state->items[i].val)
+			continue;
+		dot = strchr(name + 5, '.');
+		kv_set(names, dot ? dot + 1 : name + 5, "");
+	}
+
+	for (size_t i = 0; i < names->len; i++) {
+		const char *name = names->items[i].key;
+
+		printf("%s{\"name\":", i ? "," : "");
+		json_string(name);
+		for (size_t m = 0; m < 2; m++) {
+			const char *val = vars[m] ? kv_get(vars[m], name) : nullptr;
+			char own[256], both[256];
+			const char *a, *b;
+
+			printf(",\"%s\":", modes[m]);
+			if (!val) {
+				printf("null");
+				continue;
+			}
+			pathf(own, sizeof(own), "vars.%s.%s", modes[m], name);
+			pathf(both, sizeof(both), "vars.%s", name);
+			a = kv_get(state, own);
+			b = kv_get(state, both);
+			printf("{\"value\":");
+			json_string(val);
+			putchar(',');
+			json_bool("chosen", (a && *a) || (b && *b));
+			putchar('}');
+		}
+		putchar('}');
+	}
+
+	kv_free(names);
+	for (size_t m = 0; m < 2; m++)
+		if (vars[m])
+			kv_free(vars[m]);
+}
+
+static void
+json_apps(void)
+{
+	const char *sep = "";
+	char **names;
+	Selection s;
+	size_t n;
+	KV *vars;
+
+	if (!selection_load(&s, nullptr, nullptr, false))
+		return;
+	vars = build_vars(&s);
+	names = app_list(config_root, &n);
+
+	for (size_t i = 0; i < n; i++) {
+		App *a = load_app(names[i]);
+
+		if (!a)
+			continue;
+		printf("%s{\"name\":", sep);
+		json_string(names[i]);
+		putchar(',');
+		json_bool("enabled", a->enabled);
+		putchar(',');
+		json_bool("installed", app_installed(a, vars));
+		putchar('}');
+		sep = ",";
+		app_free(a);
+	}
+
+	free_words(names, n);
+	kv_free(vars);
+	selection_free(&s);
+}
+
 /* Prints an array on one line. Returns false if what has no such list. */
 static bool
 list_json(const char *what)
@@ -1054,6 +1215,12 @@ list_json(const char *what)
 			free_words(names, n);
 			selection_free(&s);
 		}
+	} else if (strcmp(what, "vars") == 0) {
+		putchar('[');
+		json_vars();
+	} else if (strcmp(what, "apps") == 0) {
+		putchar('[');
+		json_apps();
 	} else if (strcmp(what, "wallpapers") == 0) {
 		char dir[TS_PATH_MAX], real[PATH_MAX];
 		char *current = wallpaper_current();
@@ -1207,6 +1374,8 @@ main(int argc, char *argv[])
 		cmd_reset();
 	else if (strcmp(argv[ai], "set") == 0)
 		cmd_set(args, nargs);
+	else if (strcmp(argv[ai], "app") == 0)
+		cmd_app(args, nargs);
 	else if (strcmp(argv[ai], "get") == 0)
 		cmd_get(args, nargs);
 	else if (strcmp(argv[ai], "status") == 0)

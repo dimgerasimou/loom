@@ -302,10 +302,23 @@ add_file(Rendered *r, const char *target, const char *content)
 	r->nfiles++;
 }
 
+bool
+app_installed(const App *a, const KV *loom_vars)
+{
+	KV *vars = own_vars(a, loom_vars);
+	char *dir = substitute_strict(a->dir, vars, a->name, "dir");
+	char *expanded = expand_home(dir);
+	bool found = installed(a, expanded);
+
+	free(expanded);
+	free(dir);
+	kv_free(vars);
+	return found;
+}
+
 Rendered *
 app_render(const App *a, const KV *loom_vars)
 {
-	char *dir, *expanded;
 	Rendered *r;
 	KV *vars;
 
@@ -314,17 +327,10 @@ app_render(const App *a, const KV *loom_vars)
 		return nullptr;
 	}
 
-	vars = own_vars(a, loom_vars);
-	dir = substitute_strict(a->dir, vars, a->name, "dir");
-	expanded = expand_home(dir);
-	free(dir);
-	if (!installed(a, expanded)) {
-		free(expanded);
-		kv_free(vars);
+	if (!app_installed(a, loom_vars))
 		return nullptr;
-	}
-	free(expanded);
 
+	vars = own_vars(a, loom_vars);
 	r = ecalloc(1, sizeof(Rendered));
 	r->name = estrdup(a->name);
 

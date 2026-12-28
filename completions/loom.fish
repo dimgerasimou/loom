@@ -57,6 +57,7 @@ complete -c loom -n __loom_none -a wallpaper -d 'pick or set a wallpaper'
 complete -c loom -n __loom_none -a apply -d 'render everything again'
 complete -c loom -n __loom_none -a reset -d 'go back to config.ini'
 complete -c loom -n __loom_none -a set -d 'set a variable'
+complete -c loom -n __loom_none -a app -d 'theme an app, or leave it as it is'
 complete -c loom -n __loom_none -a get -d 'print one variable'
 complete -c loom -n __loom_none -a status -d 'print the current choices'
 complete -c loom -n __loom_none -a preview -d 'show a palette'
@@ -76,9 +77,11 @@ complete -c loom -n '__loom_cmd wallpaper; and __loom_nth 1' -F
 complete -c loom -n '__loom_cmd set; and __loom_nth 1' -a '--all --dark --light'
 complete -c loom -n '__loom_cmd set; and __loom_nth 1' -a '(__loom_list vars)'
 complete -c loom -n '__loom_cmd set; and __loom_nth 2; and string match -q -- "-*" (__loom_args)[2]' -a '(__loom_list vars)'
+complete -c loom -n '__loom_cmd app; and __loom_nth 1' -a '(__loom_list apps)'
+complete -c loom -n '__loom_cmd app; and __loom_nth 2' -a 'on off'
 complete -c loom -n '__loom_cmd status; and __loom_nth 1' -a --json
 complete -c loom -n '__loom_cmd preview; and __loom_nth 1' -a '(__loom_list themes)'
 complete -c loom -n '__loom_cmd preview; and __loom_nth 2' -a '(__loom_list variants (__loom_args)[2])'
 complete -c loom -n '__loom_cmd list; and __loom_nth 1' -a 'themes variants modes accents apps wallpapers vars'
 complete -c loom -n '__loom_cmd list; and __loom_nth 2; and __loom_last variants' -a '(__loom_list themes)'
-complete -c loom -n '__loom_cmd list; and __loom_nth 2; and contains -- (__loom_args)[2] themes accents wallpapers' -a --json
+complete -c loom -n '__loom_cmd list; and __loom_nth 2; and contains -- (__loom_args)[2] themes accents apps wallpapers vars' -a --json

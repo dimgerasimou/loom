@@ -20,7 +20,7 @@ _loom()
 	_init_completion || return
 
 	local setters="theme variant mode accent"
-	local commands="$setters wallpaper apply reset set get status preview list"
+	local commands="$setters wallpaper apply reset set app get status preview list"
 	local -a _loom_opts=()
 	local i=1
 
@@ -70,6 +70,13 @@ _loom()
 			_loom_add < <(_loom_list vars)
 		fi
 		;;
+	app)
+		if ((n == 1)); then
+			_loom_add < <(_loom_list apps)
+		elif ((n == 2)); then
+			COMPREPLY=($(compgen -W "on off" -- "$cur"))
+		fi
+		;;
 	status)
 		((n == 1)) && COMPREPLY=($(compgen -W "--json" -- "$cur"))
 		;;
@@ -85,7 +92,7 @@ _loom()
 			COMPREPLY=($(compgen -W "themes variants modes accents apps wallpapers vars" -- "$cur"))
 		elif ((n == 2)) && [[ $prev == variants ]]; then
 			_loom_add < <(_loom_list themes)
-		elif ((n == 2)) && [[ $prev == @(themes|accents|wallpapers) ]]; then
+		elif ((n == 2)) && [[ $prev == @(themes|accents|apps|wallpapers|vars) ]]; then
 			COMPREPLY=($(compgen -W "--json" -- "$cur"))
 		fi
 		;;

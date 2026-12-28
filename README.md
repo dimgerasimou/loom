@@ -259,11 +259,12 @@ one can go straight onto a key.
 | `loom apply` | Render everything again |
 | `loom reset` | Forget the choices made with commands |
 | `loom set [--all\|--dark\|--light] [NAME [VALUE]]` | Set a variable for the current mode, both modes or one; without VALUE unset it, without NAME list them |
+| `loom app NAME on\|off` | Theme an app, or leave its files as they are; wins over `enabled` in its `app.ini` |
 | `loom get NAME[\|filters]` | Print one variable, for scripts |
 | `loom status [--json]` | Print the choices; `--json` is a Waybar module |
 | `loom preview [theme [variant]]` | Show a palette in the terminal |
 | `loom list themes\|variants\|modes\|accents\|apps\|wallpapers\|vars` | Plain lists |
-| `loom list themes\|accents\|wallpapers --json` | The same with their colours or files, for a program that shows them |
+| `loom list themes\|accents\|apps\|wallpapers\|vars --json` | The same with their colours, files or values, for a program that shows them |
 
 Choices combine and apply once: `loom mode light accent purple`.
 
