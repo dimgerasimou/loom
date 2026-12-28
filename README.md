@@ -11,8 +11,8 @@ about any app: everything is plain text in `~/.config/loom`.
 - **Dark and light** as one switch: `loom mode toggle` swaps the colours,
   the wallpaper, and anything your `on_change` hook ties to it (GTK,
   libadwaita, browsers).
-- **Accents by name**: `loom accent purple` uses the theme's purple, and
-  the choice survives a mode or theme switch.
+- **Accents by name**: `loom accent purple` uses the theme's purple. Every
+  variant keeps its own accent, so Mocha can be purple and Latte blue.
 - **Short themes**: a theme needs a background, a foreground and eight
   hues. loom derives the rest.
 - **One folder per app**: drop a template in `apps/waybar/` and it is
@@ -84,6 +84,7 @@ output = awww img --outputs "$LOOM_OUTPUT" "$LOOM_WALLPAPER"
 | Section | Key | Meaning |
 |---|---|---|
 | `[loom]` | `theme`, `mode`, `accent`, `variant.dark`, `variant.light` | Starting choices. A choice made with a command wins until `loom reset`. |
+| `[loom]` | `accent.<theme>.<variant>` | The accent of one variant, like `accent.catppuccin.latte`. The others use `accent`. |
 | `[loom]` | `menu` | Menu command, called with `-p PROMPT`. Default `fuzzel --dmenu`. |
 | `[loom]` | `on_change` | Runs after an apply that wrote anything. |
 | `[loom]` | `vars` | A command that prints more variables, see [Computed variables](#computed-variables). |
@@ -251,7 +252,7 @@ one can go straight onto a key.
 | `loom`, `loom theme [name]` | Pick a theme |
 | `loom variant [name]` | Pick a variant; it becomes the default for its mode |
 | `loom mode [dark\|light\|toggle]` | Switch mode |
-| `loom accent [name]` | Pick the accent from the theme's colours |
+| `loom accent [name]` | Pick the accent of the current variant from the theme's colours |
 | `loom wallpaper [image]` | Pick or set a wallpaper, then apply again |
 | `loom wallpaper --output NAME` | Put the current wallpaper on one output |
 | `loom wallpaper --current` | Print the current wallpaper |
@@ -262,6 +263,7 @@ one can go straight onto a key.
 | `loom status [--json]` | Print the choices; `--json` is a Waybar module |
 | `loom preview [theme [variant]]` | Show a palette in the terminal |
 | `loom list themes\|variants\|modes\|accents\|apps\|wallpapers\|vars` | Plain lists |
+| `loom list themes\|accents\|wallpapers --json` | The same with their colours or files, for a program that shows them |
 
 Choices combine and apply once: `loom mode light accent purple`.
 

@@ -61,6 +61,7 @@ static void        usage(void);
 static const char *choice(const char *key);
 static void        set_choice(const char *key, const char *val);
 static const char *current_mode(void);
+static const char *accent_for(const Theme *t, const Variant *v);
 static const char *other_mode(const char *mode);
 static bool        selection_load(Selection *s, const char *theme, const char *variant,
                                   bool required);
@@ -88,6 +89,9 @@ static void        cmd_get(char **args, int nargs);
 static void        json_string(const char *s);
 static void        cmd_status(char **args, int nargs);
 static void        cmd_preview(char **args, int nargs);
+static void        json_bool(const char *key, bool val);
+static void        json_theme(const char *name, bool current);
+static bool        list_json(const char *what);
 static void        cmd_list(char **args, int nargs);
 
 static void
@@ -101,7 +105,7 @@ usage(void)
 	       "  variant [name]        pick a variant; it becomes the default for its mode\n"
 	       "  mode [dark|light|toggle]\n"
 	       "                        switch between dark and light\n"
-	       "  accent [name]         pick the accent from the theme's colours\n"
+	       "  accent [name]         pick the accent of the current variant\n"
 	       "  wallpaper [image]     pick or set a wallpaper, then re-apply\n"
 	       "  wallpaper --output name\n"
 	       "                        put the current wallpaper on output name\n"
@@ -116,6 +120,8 @@ usage(void)
 	       "  preview [theme [variant]]\n"
 	       "                        show a palette in the terminal\n"
 	       "  list themes|variants|modes|accents|apps|wallpapers|vars\n"
+	       "  list themes|accents|wallpapers --json\n"
+	       "                        with their colours or files, for other programs\n"
 	       "\n"
 	       "theme, variant, mode and accent can be combined and apply once:\n"
 	       "  %s mode light accent purple\n"
@@ -161,6 +167,19 @@ current_mode(void)
 	return DEFAULT_MODE;
 }
 
+/* The accent chosen for v, else the one for every variant without its own. */
+static const char *
+accent_for(const Theme *t, const Variant *v)
+{
+	char key[256];
+	const char *accent;
+
+	pathf(key, sizeof(key), "accent.%s.%s", t->name, v->name);
+	if (!(accent = choice(key)))
+		accent = choice("accent");
+	return accent ? accent : DEFAULT_ACCENT;
+}
+
 static const char *
 other_mode(const char *mode)
 {
@@ -173,7 +192,7 @@ static bool
 selection_load(Selection *s, const char *theme, const char *variant, bool required)
 {
 	const char *mode = current_mode();
-	const char *accent = choice("accent");
+	const char *accent;
 	char key[32];
 	char **accents;
 	size_t naccents;
@@ -200,8 +219,7 @@ selection_load(Selection *s, const char *theme, const char *variant, bool requir
 		s->variant = theme_pick(s->theme, mode, choice(key));
 	}
 
-	if (!accent)
-		accent = DEFAULT_ACCENT;
+	accent = accent_for(s->theme, s->variant);
 	s->palette = theme_palette(s->theme, s->variant, accent);
 
 	accents = theme_accents(s->palette, &naccents);
@@ -577,6 +595,7 @@ static bool
 cmd_accent(const char *name)
 {
 	Selection s;
+	char key[256];
 	char **names;
 	size_t n;
 	char *picked = nullptr;
@@ -592,8 +611,10 @@ cmd_accent(const char *name)
 		    s.variant->name, name);
 	}
 
-	if (name)
-		set_choice("accent", name);
+	if (name) {
+		pathf(key, sizeof(key), "accent.%s.%s", s.theme->name, s.variant->name);
+		set_choice(key, name);
+	}
 
 	free(picked);
 	free_words(names, n);
@@ -787,7 +808,8 @@ cmd_reset(void)
 	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
 		set_choice(keys[i], nullptr);
 	for (size_t i = 0; i < state->len; i++)
-		if (strncmp(state->items[i].key, "vars.", 5) == 0)
+		if (strncmp(state->items[i].key, "vars.", 5) == 0 ||
+		    strncmp(state->items[i].key, "accent.", 7) == 0)
 			set_choice(state->items[i].key, nullptr);
 
 	/* through change_mode, so the wallpaper follows */
@@ -929,11 +951,146 @@ cmd_preview(char **args, int nargs)
 }
 
 static void
+json_bool(const char *key, bool val)
+{
+	printf("\"%s\":%s", key, val ? "true" : "false");
+}
+
+/* A generated theme has no variants here unless it is the current one,
+ * which has to be generated anyway. */
+static void
+json_theme(const char *name, bool current)
+{
+	bool generated = theme_generated(config_root, name);
+	const Variant *used = nullptr;
+	Theme *t = nullptr;
+	char key[32];
+
+	if (!generated || current) {
+		if (!(t = theme_load(config_root, name)))
+			die("unknown theme '%s'", name);
+	}
+	if (t && current) {
+		pathf(key, sizeof(key), "variant.%s", current_mode());
+		used = theme_pick(t, current_mode(), choice(key));
+	}
+
+	printf("{\"name\":");
+	json_string(name);
+	printf(",\"title\":");
+	json_string(t ? t->display : name);
+	putchar(',');
+	json_bool("generated", generated);
+	putchar(',');
+	json_bool("current", current);
+	printf(",\"variants\":[");
+
+	for (size_t i = 0; t && i < t->nvariants; i++) {
+		const Variant *v = &t->variants[i];
+		KV *palette = theme_palette(t, v, accent_for(t, v));
+		bool first = true;
+
+		printf("%s{\"name\":", i ? "," : "");
+		json_string(v->name);
+		printf(",\"mode\":");
+		json_string(v->mode);
+		putchar(',');
+		json_bool("current", v == used);
+		printf(",\"colors\":{");
+		for (size_t c = 0; c < palette->len; c++) {
+			Color parsed;
+
+			if (!color_parse(palette->items[c].val, &parsed))
+				continue;
+			if (!first)
+				putchar(',');
+			first = false;
+			json_string(palette->items[c].key);
+			putchar(':');
+			json_string(palette->items[c].val);
+		}
+		printf("}}");
+		kv_free(palette);
+	}
+
+	printf("]}");
+	theme_free(t);
+}
+
+/* Prints an array on one line. Returns false if what has no such list. */
+static bool
+list_json(const char *what)
+{
+	const char *sep = "";
+	size_t n = 0;
+
+	if (strcmp(what, "themes") == 0) {
+		char **names = theme_list(config_root, &n);
+		const char *theme = choice("theme");
+
+		setenv("LOOM_MODE", current_mode(), 1);
+		putchar('[');
+		for (size_t i = 0; i < n; i++, sep = ",") {
+			printf("%s", sep);
+			json_theme(names[i], theme && strcmp(theme, names[i]) == 0);
+		}
+		free_words(names, n);
+	} else if (strcmp(what, "accents") == 0) {
+		Selection s;
+		char **names;
+
+		putchar('[');
+		if (selection_load(&s, nullptr, nullptr, false)) {
+			names = theme_accents(s.palette, &n);
+			for (size_t i = 0; i < n; i++, sep = ",") {
+				printf("%s{\"name\":", sep);
+				json_string(names[i]);
+				printf(",\"color\":");
+				json_string(kv_get(s.palette, names[i]));
+				putchar(',');
+				json_bool("current", strcmp(names[i], s.accent) == 0);
+				putchar('}');
+			}
+			free_words(names, n);
+			selection_free(&s);
+		}
+	} else if (strcmp(what, "wallpapers") == 0) {
+		char dir[TS_PATH_MAX], real[PATH_MAX];
+		char *current = wallpaper_current();
+		Wallpaper *list;
+
+		wallpaper_dir(dir, sizeof(dir));
+		list = wallpaper_list(dir, choice("theme"), current_mode(), &n);
+		putchar('[');
+		for (size_t i = 0; i < n; i++, sep = ",") {
+			printf("%s{\"name\":", sep);
+			json_string(list[i].label);
+			printf(",\"path\":");
+			json_string(list[i].path);
+			putchar(',');
+			json_bool("current", current && realpath(list[i].path, real) &&
+			          strcmp(real, current) == 0);
+			putchar('}');
+		}
+		wallpaper_list_free(list, n);
+		free(current);
+	} else {
+		return false;
+	}
+
+	printf("]\n");
+	return true;
+}
+
+static void
 cmd_list(char **args, int nargs)
 {
 	const char *what = nargs > 0 ? args[0] : "";
 	char **names = nullptr;
 	size_t n = 0;
+
+	if (nargs == 2 && strcmp(args[1], "--json") == 0 && list_json(what))
+		return;
 
 	if (nargs > 2 || (nargs == 2 && strcmp(what, "variants") != 0))
 		argerr("usage: %s list themes|variants [theme]|modes|accents|apps|wallpapers|vars",

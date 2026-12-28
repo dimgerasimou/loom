@@ -85,6 +85,8 @@ _loom()
 			COMPREPLY=($(compgen -W "themes variants modes accents apps wallpapers vars" -- "$cur"))
 		elif ((n == 2)) && [[ $prev == variants ]]; then
 			_loom_add < <(_loom_list themes)
+		elif ((n == 2)) && [[ $prev == @(themes|accents|wallpapers) ]]; then
+			COMPREPLY=($(compgen -W "--json" -- "$cur"))
 		fi
 		;;
 	esac

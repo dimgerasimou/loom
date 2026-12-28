@@ -48,8 +48,10 @@ The wallpaper last used in that mode comes back.
 Use the theme's colour
 .I name
 as the accent.
-The accent is kept across variants and themes that have that colour, and
-is blue in a theme that doesn't.
+The choice is for the current variant, and every variant keeps its own.
+One without a choice uses the accent of
+.IR config.ini ,
+or blue in a theme that doesn't have that colour.
 .PP
 Without an argument each of these four opens a menu.
 They can be combined, and then apply once:
@@ -125,6 +127,13 @@ Print a palette, with colour swatches on a terminal.
 .TP
 .BR list " " themes | variants " [\fItheme\fP]|" modes | accents | apps | wallpapers | vars
 Print one name per line.
+.TP
+.BR list " " themes | accents | wallpapers " " \-\-json
+Print them as a JSON array on one line, for programs that show them:
+themes with the colours of every variant, accents with their colour,
+wallpapers with their file, and which one is
+.BR current .
+A generated theme has no variants there unless it is the one in use.
 .SH OPTIONS
 .TP
 .BR \-f ", " \-\-force
@@ -179,7 +188,9 @@ Every key is optional.
 .BR accent ,
 .BR variant.dark ,
 .B variant.light
-are the starting choices.
+are the starting choices, and
+.BI accent. theme . variant
+is the accent of one variant.
 .B menu
 is the menu command, called with
 .B \-p

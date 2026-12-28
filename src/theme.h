@@ -22,6 +22,9 @@ typedef struct {
 /* Returns the names of the themes in <config>/themes, sorted. */
 char **theme_list(const char *config_root, size_t *out_n);
 
+/* True if the theme is made by an executable, which takes a while to run. */
+bool theme_generated(const char *config_root, const char *name);
+
 /*
  * Reads <config>/themes/<name>.ini, or runs <config>/themes/<name> if that
  * is an executable, which must print the same format. Keys before the

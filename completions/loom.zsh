@@ -88,6 +88,8 @@ _loom() {
 			compadd themes variants modes accents apps wallpapers vars
 		elif (( n == 2 )) && [[ $prev == variants ]]; then
 			_loom_list themes; compadd -a reply
+		elif (( n == 2 )) && [[ $prev == (themes|accents|wallpapers) ]]; then
+			compadd -- --json
 		fi
 		;;
 	esac

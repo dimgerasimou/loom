@@ -81,3 +81,4 @@ complete -c loom -n '__loom_cmd preview; and __loom_nth 1' -a '(__loom_list them
 complete -c loom -n '__loom_cmd preview; and __loom_nth 2' -a '(__loom_list variants (__loom_args)[2])'
 complete -c loom -n '__loom_cmd list; and __loom_nth 1' -a 'themes variants modes accents apps wallpapers vars'
 complete -c loom -n '__loom_cmd list; and __loom_nth 2; and __loom_last variants' -a '(__loom_list themes)'
+complete -c loom -n '__loom_cmd list; and __loom_nth 2; and contains -- (__loom_args)[2] themes accents wallpapers' -a --json

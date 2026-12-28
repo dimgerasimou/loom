@@ -31,6 +31,8 @@ check_keys(const KV *kv, const char *const *known, const char *path,
 
 		for (size_t j = 0; known[j] && !ok; j++)
 			ok = strcmp(kv->items[i].key, known[j]) == 0;
+		if (known == loom_keys && strncmp(kv->items[i].key, "accent.", 7) == 0)
+			ok = true;
 		if (!ok)
 			warn("%s: [%s]: ignoring unknown key '%s'", path, section,
 			     kv->items[i].key);

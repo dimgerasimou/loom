@@ -205,6 +205,15 @@ theme_list(const char *config_root, size_t *out_n)
 	return names;
 }
 
+bool
+theme_generated(const char *config_root, const char *name)
+{
+	bool generated = false;
+
+	free(theme_path(config_root, name, &generated));
+	return generated;
+}
+
 Theme *
 theme_load(const char *config_root, const char *name)
 {
