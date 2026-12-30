@@ -4,3 +4,9 @@ build/
 # editor artifacts
 compile_commands.json
 .cache/
+
+# makepkg output
+*.pkg.tar.*
+/arch/src/
+/arch/pkg/
+/aur/*/

@@ -23,6 +23,11 @@ about any app: everything is plain text in `~/.config/loom`.
 
 ## Install
 
+On Arch Linux it is in the AUR: `paru -S loom-theme-git`. `cd arch && makepkg -fsi`
+packages this folder instead, with your own changes.
+
+Anywhere else:
+
     make
     sudo make install
 
